@@ -11,20 +11,73 @@ across process restarts.
 
 ## Architecture
 
+Every order takes the same path, and the risk gate is the only door to the
+executor. Nothing reaches the exchange without passing the daily budget check.
+
+```mermaid
+flowchart TD
+    subgraph FEEDS["Market data — refuses stale ticks"]
+        SPOT["Binance spot<br/>BTCUSDT"]
+        BOOK["CLOB order book<br/>top of book, never Gamma API"]
+    end
+
+    CLOCK["Clock<br/>server-synced 5-min windows"]
+
+    SPOT --> TICK
+    BOOK --> TICK
+    CLOCK --> TICK
+
+    TICK["Engine.tick()<br/>entry-zone rule + book sanity"]
+
+    subgraph STRAT["Strategies — hard fee gate enforced here"]
+        ARB["PairCostArb<br/>taker: buy YES+NO under 1"]
+        MAKER["MakerPairQuoter<br/>passive two-sided quotes"]
+        DIR["BrownianDirectional<br/>DRY_RUN data collection only"]
+    end
+
+    TICK --> ARB
+    TICK --> MAKER
+    TICK --> DIR
+
+    SIZE["Sizing<br/>quarter-Kelly + shrinkage<br/>capped by remaining daily budget"]
+
+    ARB --> SIZE
+    DIR --> SIZE
+
+    GATE{"RISK GATE<br/>1%/day worst-case budget<br/>kill switch · loss streak · drawdown"}
+
+    SIZE --> GATE
+    MAKER -->|"worst case reserved<br/>at quote time"| GATE
+
+    GATE -->|denied| DENY["No order<br/>halt + Telegram alert if a breaker tripped"]
+    GATE -->|allowed| EXEC
+
+    EXEC["Executor<br/>DryRun simulation by default<br/>Live CLOB: FOK taker / GTC maker"]
+
+    STORE[("SQLite store, WAL<br/>orders · fills · settlements<br/>risk state · window prices")]
+
+    EXEC --> STORE
+
+    SETTLE["settle_expired()<br/>resolves on recorded window open/close"]
+
+    STORE --> SETTLE
+    SETTLE -->|"realized PnL · loss streak · exposure"| GATE
+
+    RECON["Reconciler<br/>halts on state mismatch"]
+    ANALYST["Offline analyst<br/>read-only, nightly, proposes diffs"]
+
+    STORE --> RECON
+    STORE --> ANALYST
+    RECON --> GATE
+
+    classDef emph stroke:#d9534f,stroke-width:3px
+    classDef data stroke:#5bc0de,stroke-width:2px
+    class GATE emph
+    class STORE data
 ```
-Binance spot ──┐
-               ├─> Engine.tick() ─> Strategy (fee gate) ─> Sizing (¼-Kelly,
-CLOB book ─────┘        │            capped by remaining daily budget)
-                        │                     │
-                  Clock (server-         RISK GATE ─> Executor
-                  synced windows)             │            │
-                        │                     │       DryRun (default)
-                        │                     │       or Live CLOB v2
-                        └──> settle_expired() ┴──> SQLite store (WAL)
-                                    │
-                       Reconciler (halt on mismatch)
-                       Offline analyst (read-only, nightly)
-```
+
+Risk-gate state lives in the store, not in memory: a restart rebuilds the
+daily PnL, loss streak, open exposure and halt status before the first tick.
 
 | Module | Responsibility |
 |---|---|

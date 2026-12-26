@@ -120,10 +120,6 @@ class Store:
             c.execute("UPDATE windows SET close_price=? WHERE window_start=? AND close_price IS NULL",
                       (close_price, window_start))
 
-    def get_window(self, window_start: int) -> sqlite3.Row | None:
-        return self.conn.execute(
-            "SELECT * FROM windows WHERE window_start=?", (window_start,)).fetchone()
-
     # ---- kv (engine state that must survive restarts) ---------------------
     def kv_get(self, key: str) -> str | None:
         row = self.conn.execute("SELECT value FROM kv WHERE key=?", (key,)).fetchone()

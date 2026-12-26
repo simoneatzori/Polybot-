@@ -58,7 +58,7 @@ flowchart TD
 
     EXEC --> STORE
 
-    SETTLE["settle_expired()<br/>resolves on recorded window open/close"]
+    SETTLE["settle_expired()<br/>resolves on Polymarket official results"]
 
     STORE --> SETTLE
     SETTLE -->|"realized PnL · loss streak · exposure"| GATE
@@ -112,8 +112,9 @@ daily PnL, loss streak, open exposure and halt status before the first tick.
    fills, the engine marks the position `unhedged`, **halts**, and alerts —
    a naked binary near settlement is not something to retry programmatically.
 4. **Settlement actually happens.** `settle_expired()` runs every loop
-   iteration, resolving filled orders against recorded window open/close
-   prices, so the daily-loss and streak breakers trip when they should.
+   iteration, resolving filled orders against Polymarket's official result
+   (published ~30s after the close; until then the position stays open), so
+   the daily-loss and streak breakers trip when they should.
    Losing legs of a profitable pair never count toward the loss streak.
 5. **Drawdown breaker.** Equity dropping `MAX_DRAWDOWN_PCT` (default 5%)
    below its high-water mark halts the engine for human review.
@@ -158,10 +159,7 @@ Run DRY_RUN for **2–4 weeks**. Go-live criteria (all of them):
    (`python bot.py approve` — wire to audited contract addresses first).
 4. `.env`: `DRY_RUN=false` **and** `LIVE_TRADING_ACK=I_UNDERSTAND_THE_RISKS`.
    Either one alone refuses to start.
-5. Verify the market's tie rule (flat close). The engine treats
-   close == open as DOWN; confirm against the live market's resolution
-   source before trusting DRY_RUN accounting.
-6. Run on a VPS, not a laptop. Keep `MAX_BET=2` until the analyst report
+5. Run on a VPS, not a laptop. Keep `MAX_BET=2` until the analyst report
    says otherwise.
 
 **Emergency stop:** `touch KILL_SWITCH` in the working directory — next
@@ -180,10 +178,9 @@ risk-gate check halts the engine. Restart requires removing the file,
 
 ## Known limitations (accepted, documented)
 
-- Window open/close prices come from the Binance spot feed sampled at the
-  window boundary — an approximation of the market's official resolution
-  source. Good enough for DRY_RUN accounting; in live mode the reconciler
-  against the exchange is the source of truth.
+- The directional signal uses Binance spot, while the market resolves on a
+  Chainlink 60-second TWAP: on moves of a few dollars the two can disagree.
+  Settlement uses the official result, so the accounting is not affected.
 - DRY_RUN fills are pessimistic (displayed size only, no price improvement)
   but cannot model queue position or being quoted against.
 

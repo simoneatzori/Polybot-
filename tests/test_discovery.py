@@ -114,3 +114,20 @@ def test_requests_carry_user_agent(monkeypatch):
                         lambda req, timeout: seen.append(req) or Resp())
     feeds._get_json("https://example.invalid/x")
     assert seen[0].get_header("User-agent") == feeds.USER_AGENT
+
+
+@pytest.mark.parametrize("prices,expected", [
+    ('["1", "0"]', True), ('["0", "1"]', False), ('["0.5", "0.5"]', None),
+])
+def test_official_resolution(monkeypatch, prices, expected):
+    market = {"slug": SLUG, "outcomes": '["Up", "Down"]', "outcomePrices": prices}
+    monkeypatch.setattr(feeds, "_get_json", lambda url: [market])
+    assert feeds.fetch_resolution(SLUG) is expected
+
+
+def test_resolution_pending_or_wrong_market(monkeypatch):
+    monkeypatch.setattr(feeds, "_get_json", lambda url: [])
+    assert feeds.fetch_resolution(SLUG) is None
+    monkeypatch.setattr(feeds, "_get_json", lambda url: [{"slug": "other"}])
+    with pytest.raises(feeds.FeedError):
+        feeds.fetch_resolution(SLUG)

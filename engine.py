@@ -15,8 +15,8 @@ Capital-protection invariants enforced here:
   plus open worst-case can never exceed the daily budget (default 1%).
 - Risk-gate state (daily PnL, streak, exposure, halt) is rebuilt from the
   SQLite store at startup; restarting the process cannot bypass a limit.
-- Settlements are processed every loop iteration from recorded window
-  open/close prices, so breakers trip when they should.
+- Settlements are processed every loop iteration from Polymarket's official
+  results, so breakers trip when they should and on the right numbers.
 """
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ import logging
 from calibration import CalibrationTracker
 from config import Settings
 from executor import ExecutionResult, build_executor
-from feeds import BinanceSpotFeed, ClobBookFeed
+from feeds import BinanceSpotFeed, ClobBookFeed, fetch_resolution
 from fees import taker_fee, taker_fee_per_share
 from models import BookTop, MarketWindow, Order, Outcome, Side, Signal
 from notifier import TelegramNotifier
@@ -45,14 +45,20 @@ HALT_KV_KEY = "halt_reason"
 HWM_KV_KEY = "high_water_mark"
 PAIR_STRATEGY = "pair_cost_arb"
 PAIR_STRATEGIES = frozenset({PAIR_STRATEGY, MAKER_STRATEGY})
+RESOLUTION_RETRY_S = 5.0        # between two requests for the same window
+RESOLUTION_LATE_S = 600.0       # warn when a result is still missing
 
 
 class Engine:
     def __init__(self, settings: Settings, *,
                  store: Store | None = None,
                  executor=None,
-                 notifier: TelegramNotifier | None = None) -> None:
+                 notifier: TelegramNotifier | None = None,
+                 resolver=fetch_resolution) -> None:
         self.s = settings
+        self.resolver = resolver              # slug -> True (UP) / False / None
+        self._next_resolution_try: dict[str, float] = {}
+        self._late_warned: set[str] = set()
         self.clock = Clock()
         self.store = store or Store(settings.db_path)
         self.gate = RiskGate(
@@ -367,27 +373,29 @@ class Engine:
 
     # ------------------------------------------------------------ settlement
     def settle_expired(self, now: float | None = None) -> int:
-        """Settle filled orders whose window has closed, using the recorded
-        window open/close spot prices. Boundary rule: close must be STRICTLY
-        above open for UP to win (flat = DOWN), matching the market's
-        convention — verify per-market before going live.
+        """Settle filled orders whose window has closed, using Polymarket's
+        official result. The market resolves on a Chainlink TWAP, so a spot
+        price from elsewhere picks the wrong winner on small moves. Until the
+        result is published the position stays open and keeps its risk.
 
         In live mode this is the accounting view; the reconciler remains the
         source of truth against the exchange."""
         now = self.clock.now() if now is None else now
         settled = 0
+        results: dict[str, bool | None] = {}     # both legs see the same answer
         for row in self.store.unsettled_filled_orders():
             window_end = row["window_start"] + self.s.window_seconds
             if now < window_end + self.s.settle_grace_s:
                 continue
-            win = self.store.get_window(row["window_start"])
-            if win is None or win["close_price"] is None:
-                log.debug("no close price yet for window %s", row["window_start"])
+            slug = row["market_slug"]
+            if slug not in results:
+                results[slug] = self._official_result(slug, now, window_end)
+            up = results[slug]
+            if up is None:
                 continue
             fill = self.store.fill_for_order(row["client_id"])
             if fill is None:
                 continue
-            up = float(win["close_price"]) > float(win["open_price"])
             won = up if row["outcome"] == Outcome.YES.value else not up
             size = float(fill["size"])
             notional = float(fill["price"]) * size
@@ -403,6 +411,25 @@ class Engine:
         if settled:
             self._persist_risk_state()
         return settled
+
+    def _official_result(self, slug: str, now: float, window_end: int) -> bool | None:
+        if now < self._next_resolution_try.get(slug, 0.0):
+            return None
+        up, problem = None, "not resolved yet"
+        try:
+            up = self.resolver(slug)
+        except Exception as e:  # noqa: BLE001
+            problem = str(e)
+        if up is not None:
+            self._next_resolution_try.pop(slug, None)
+            log.info("official result %s: %s", slug, "UP" if up else "DOWN")
+            return up
+        self._next_resolution_try[slug] = now + RESOLUTION_RETRY_S
+        if now > window_end + RESOLUTION_LATE_S and slug not in self._late_warned:
+            self._late_warned.add(slug)
+            log.warning("no official result for %s: %s — position stays open",
+                        slug, problem)
+        return None
 
     def settle(self, client_id: str, *, won: bool, notional: float,
                payout: float, fee_paid: float, predicted_prob: float | None,

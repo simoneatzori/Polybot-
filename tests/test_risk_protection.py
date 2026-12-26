@@ -179,8 +179,7 @@ def test_settle_expired_pairs_and_streak(tmp_path):
         results = eng.tick(market, yes, no, spot=100.0)   # records window open
     assert len(results) == 2
 
-    # next window's first spot records the previous close (up move)
-    eng._track_window(w + 300 + 1, 101.0)
+    eng.resolver = lambda slug: True                  # official result: UP
     n = eng.settle_expired(now=w + 300 + 60)
     assert n == 2
     assert eng.store.stats()["settled"] == 2
@@ -191,7 +190,7 @@ def test_settle_expired_pairs_and_streak(tmp_path):
     assert eng.gate.open_risk == pytest.approx(0.0, abs=1e-9)
 
 
-def test_settle_waits_for_close_price(tmp_path):
+def test_settle_uses_official_result_and_waits_for_it(tmp_path):
     eng = mk_engine(tmp_path)
     t = aligned_now()
     w = int(t - (t % 300))
@@ -200,8 +199,29 @@ def test_settle_waits_for_close_price(tmp_path):
     no = BookTop("ntok", 0.44, 0.45, 100, 100)
     with patch.object(eng.clock, "now", return_value=t):
         eng.tick(market, yes, no, spot=100.0)
-    # window expired but no close recorded yet -> nothing settles
-    assert eng.settle_expired(now=w + 300 + 60) == 0
+    eng._track_window(w + 301, 101.0)               # spot says UP
+    exposure = eng.gate.open_exposure
+    calls = []
+
+    def resolver(slug):
+        calls.append(slug)
+        if len(calls) == 1:
+            raise OSError("network down")
+        return None if len(calls) == 2 else False   # officially DOWN
+
+    eng.resolver = resolver
+    end = w + 300
+    assert eng.settle_expired(now=end + 5) == 0 and calls == []   # grace period
+    assert eng.settle_expired(now=end + 20) == 0    # error: stays open
+    assert eng.settle_expired(now=end + 21) == 0    # throttled, no new request
+    assert len(calls) == 1
+    assert eng.settle_expired(now=end + 26) == 0    # not resolved yet
+    assert eng.gate.open_exposure == pytest.approx(exposure)
+    assert eng.settle_expired(now=end + 32) == 2    # both legs, one request
+    assert calls == [market.slug] * 3
+    won = {r["outcome"]: r["outcome_won"] for r in eng.store.conn.execute(
+        "SELECT o.outcome, s.outcome_won FROM settlements s JOIN orders o USING (client_id)")}
+    assert won == {"YES": 0, "NO": 1}
 
 
 # ------------------------------------------------------ restart persistence

@@ -231,8 +231,7 @@ def test_engine_wires_maker_and_settles_pair(tmp_path):
         "SELECT COUNT(*) c FROM orders o JOIN fills f ON f.client_id=o.client_id "
         "WHERE o.strategy=?", (MAKER_STRATEGY,)).fetchone()["c"]
     assert maker_fills == 2
-    # settle: window closes UP
-    eng._track_window(W + 301, 101.0)
+    eng.resolver = lambda slug: True               # official result: UP
     n = eng.settle_expired(now=W + 360)
     assert n >= 2
     assert eng.gate.daily_pnl > 0                  # locked pair profit realized

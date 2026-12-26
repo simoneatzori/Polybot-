@@ -116,3 +116,16 @@ def _fee_rate_bps(info: dict) -> int:
     if fd.get("r") is None or fd.get("e") != 1:
         raise FeedError(f"unsupported fee curve: {fd}")
     return round(float(fd["r"]) * 10_000)
+
+
+def fetch_resolution(slug: str) -> bool | None:
+    """Official result of a finished window: True if UP won, False if DOWN,
+    None while Polymarket hasn't resolved it (usually ~30s after the close)."""
+    found = _get_json(f"{GAMMA_HOST}/markets?slug={slug}&closed=true")
+    if not found:
+        return None
+    m = found[0]
+    if m.get("slug") != slug:
+        raise FeedError(f"asked for {slug}, got {m.get('slug')}")
+    prices = dict(zip(json.loads(m["outcomes"]), map(float, json.loads(m["outcomePrices"]))))
+    return {(1.0, 0.0): True, (0.0, 1.0): False}.get((prices.get("Up"), prices.get("Down")))

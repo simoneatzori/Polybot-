@@ -1,0 +1,75 @@
+"""Dashboard numbers must match the store, and it must never write to it."""
+from __future__ import annotations
+
+import sqlite3
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from config import Settings
+from dashboard import collapse, connect, snapshot
+from store import Store
+
+
+def add(store, cid, window, outcome, price, strategy="pair_cost_arb", fee=0.01):
+    store.record_order(client_id=cid, market_slug="m", window_start=window,
+                       outcome=outcome, side="BUY", price=price, size=5,
+                       strategy=strategy, dry_run=True)
+    store.record_fill(cid, price, 5, fee)
+
+
+def test_snapshot_groups_pairs_and_matches_store(tmp_path):
+    s = Settings(db_path=str(tmp_path / "t.sqlite3"), bankroll=500, max_bet=5)
+    store = Store(s.db_path)
+    add(store, "a", 300, "YES", 0.40)
+    add(store, "b", 300, "NO", 0.50)
+    store.record_settlement("a", True, 2.99)
+    store.record_settlement("b", False, -2.51)
+    add(store, "c", 600, "YES", 0.40)            # complete, unsettled pair
+    add(store, "d", 600, "NO", 0.55)
+    add(store, "e", 900, "YES", 0.30)            # single leg: nothing locked
+    settled_at = store.conn.execute("SELECT MAX(ts) FROM settlements").fetchone()[0]
+
+    d = snapshot(s, str(tmp_path / "missing.log"), settled_at)
+    assert (d["closed"], d["wins"], d["open"]) == (1, 1, 2)
+    assert d["total"] == pytest.approx(store.total_pnl()) == pytest.approx(0.48)
+    assert d["today"] == pytest.approx(0.48)
+    assert d["locked"] == pytest.approx(0.23)
+    assert d["fees"] == pytest.approx(0.05)
+    assert d["budget"] == pytest.approx(5.0)
+    store.close()
+
+
+def test_connection_is_read_only(tmp_path):
+    path = str(tmp_path / "t.sqlite3")
+    Store(path).close()
+    conn = connect(path)
+    with pytest.raises(sqlite3.OperationalError):
+        conn.execute("DELETE FROM orders")
+    conn.close()
+
+
+def test_repeated_log_lines_collapse():
+    def line(sec, msg):
+        return f"2026-12-26 22:04:{sec:02d},000 {msg}"
+    out = collapse([line(1, "INFO a"), line(2, "WARNING empty " + "1" * 60),
+                    line(3, "WARNING empty " + "2" * 60), line(4, "INFO a")])
+    assert len(out) == 3
+    assert out[1] == line(3, "WARNING empty 222222…  (×2)")
+
+
+def test_trades_settled_together_make_one_chart_point(tmp_path):
+    s = Settings(db_path=str(tmp_path / "t.sqlite3"))
+    store = Store(s.db_path)
+    for cid, strategy, pnl in (("a", "pair_cost_arb", 0.05), ("b", "brownian_dir", -0.02)):
+        add(store, cid, 300, "YES", 0.4, strategy)
+        store.record_settlement(cid, True, pnl)
+    store.conn.execute("UPDATE settlements SET ts=700")
+    store.conn.commit()
+    curve = snapshot(s, "missing.log", 800)["curve"]
+    assert len(curve) == 1
+    assert curve[0]["pnl"] == pytest.approx(0.03) == pytest.approx(curve[0]["delta"])
+    store.close()

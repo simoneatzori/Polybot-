@@ -94,6 +94,7 @@ daily PnL, loss streak, open exposure and halt status before the first tick.
 | `reconciler.py` | Startup + periodic state-vs-exchange check; mismatch = halt |
 | `calibration.py` | Rolling Brier / log loss / hit rate |
 | `notifier.py` | Telegram alerts with secret redaction (alerts only — control belongs to the external supervisor bot) |
+| `dashboard.py` | Local read-only web dashboard (`python dashboard.py [logfile]`, http://127.0.0.1:8787); run it with the same environment as the bot |
 
 ## Capital-protection invariants
 

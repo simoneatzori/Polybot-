@@ -10,7 +10,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from config import Settings
-from dashboard import collapse, connect, snapshot
+from dashboard import collapse, connect, list_runs, snapshot
 from store import Store
 
 
@@ -73,3 +73,16 @@ def test_trades_settled_together_make_one_chart_point(tmp_path):
     assert len(curve) == 1
     assert curve[0]["pnl"] == pytest.approx(0.03) == pytest.approx(curve[0]["delta"])
     store.close()
+
+
+def test_earlier_runs_are_listed_after_the_current_one(tmp_path):
+    for name in ("old.sqlite3", "empty.sqlite3", "now.sqlite3"):
+        store = Store(str(tmp_path / name))
+        if name == "old.sqlite3":
+            add(store, "a", 300, "YES", 0.4)
+            store.record_settlement("a", True, 2.99)
+        store.close()
+    (tmp_path / "broken.sqlite3").write_text("not a database, just text")
+    runs = list_runs(str(tmp_path / "now.sqlite3"))
+    assert [(r["name"], r["current"]) for r in runs] == [("now.sqlite3", True), ("old.sqlite3", False)]
+    assert runs[1]["total"] == pytest.approx(2.99)

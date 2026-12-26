@@ -15,11 +15,12 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 from config import Settings, load_settings
 
 PORT = 8787
-ALIVE_S = 60        # the bot commits every tick; a few quiet seconds are normal
+ALIVE_S = 360       # an idle bot only leaves a trace at each new 5-minute window
 PAIRS = ("pair_cost_arb", "pair_cost_maker")
 heartbeat = {"ts": 0.0}
 
@@ -58,6 +59,26 @@ def collapse(lines: list[str]) -> list[str]:
             out.append([key, line, 1])
     return [re.sub(r"\d{30,}", lambda m: m[0][:6] + "…", line) + (f"  (×{n})" if n > 1 else "")
             for _, line, n in out]
+
+
+def list_runs(current: str) -> list[dict]:
+    """The current database plus earlier ones beside it that hold trades."""
+    runs = []
+    for p in Path(current).resolve().parent.glob("*.sqlite3"):
+        try:
+            conn = connect(str(p))
+            try:
+                start, end = conn.execute("SELECT MIN(ts), MAX(ts) FROM fills").fetchone()
+                total = conn.execute("SELECT COALESCE(SUM(pnl), 0) FROM settlements").fetchone()[0]
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            continue
+        is_current = p == Path(current).resolve()
+        if start or is_current:
+            runs.append({"name": p.name, "start": start, "end": end, "total": total,
+                         "current": is_current})
+    return sorted(runs, key=lambda r: (r["current"], r["start"] or 0), reverse=True)
 
 
 def snapshot(s: Settings, log_path: str, now: float) -> dict:
@@ -138,7 +159,7 @@ main{max-width:1080px;margin:auto;padding:24px 16px;display:grid;gap:16px}
 header{display:flex;flex-wrap:wrap;gap:8px 20px;align-items:center}h1{font-size:22px;margin:0}h2{font-size:15px;margin:0 0 12px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;min-width:0}
 .dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:7px;background:#fbb315}.good{background:#0aac23}.bad{background:#dc3c3d}
-.muted{color:var(--ink2);font-size:13px}.right{margin-left:auto}
+.muted{color:var(--ink2);font-size:13px}.right{margin-left:auto}select{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:6px;padding:6px 8px;max-width:100%}
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:16px}
 .val{font-size:26px;font-weight:600;margin:2px 0}.scroll{overflow-x:auto}
 table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}th,td{text-align:left;padding:8px 12px 8px 0;border-bottom:1px solid var(--line);white-space:nowrap}
@@ -149,6 +170,7 @@ pre{margin:0;font:12px/1.6 Consolas,monospace;overflow-x:auto}
 </style></head><body><main>
 <header><h1>PolyBot</h1><span><i class="dot" id="dot"></i><b id="state">Collegamento…</b></span>
 <span class="muted" id="mode"></span><span class="right muted" id="clock"></span></header>
+<label class="muted">Prova: <select id="run"></select></label>
 <section class="tiles">
 <div class="card"><div class="muted">Risultato totale</div><div class="val" id="total">–</div><div class="muted" id="totalS"></div></div>
 <div class="card"><div class="muted">Oggi (giorno UTC)</div><div class="val" id="today">–</div><div class="muted" id="todayS"></div></div>
@@ -163,7 +185,7 @@ const $=id=>document.getElementById(id),hm=t=>new Date(t*1000).toLocaleTimeStrin
 num=(v,d=2)=>v.toLocaleString('it-IT',{minimumFractionDigits:d,maximumFractionDigits:d}),
 usd=v=>{const r=Math.abs(v)<.0005?0:v;return(r>0?'+':r<0?'−':'')+num(Math.abs(r),3)},
 NAMES={pair_cost_arb:'Arbitraggio',pair_cost_maker:'Maker',brownian_dir:'Direzionale'};
-let skew=0,curveKey='',width=0,last=null;
+let run='',runsKey='',skew=0,curveKey='',width=0,last=null;
 function state(cls,text){$('dot').className='dot '+cls;$('state').textContent=text}
 function draw(c){
   const w=$('chart').clientWidth,key=JSON.stringify(c);if(key===curveKey&&w===width)return;curveKey=key;width=w;$('tip').style.display='none';
@@ -183,9 +205,14 @@ function draw(c){
     tip.style.left=Math.max(0,Math.min(x(p.ts)+10,w-tip.offsetWidth))+'px';tip.style.top=T+'px'};
   svg.onpointerleave=()=>{set(e);$('cross').setAttribute('visibility','hidden');$('tip').style.display='none'};
 }
-function render(d){last=d;skew=d.now-Date.now()/1000;
-  if(d.halt)state('bad','Fermo per protezione: '+d.halt);else if(d.alive)state('good','In esecuzione');else state('','Nessun segnale recente dal bot');
-  $('mode').textContent=(d.dry_run?'Simulazione':'REALE')+' · capitale '+num(d.bankroll,0)+' USDC';
+const day=t=>new Date(t*1000).toLocaleDateString('it-IT',{day:'2-digit',month:'2-digit'})+' '+hm(t);
+function runs(list){const key=JSON.stringify(list);if(key===runsKey||document.activeElement===$('run')&&runsKey)return;runsKey=key;
+  $('run').replaceChildren(...list.map(r=>{const o=document.createElement('option');o.value=r.current?'':r.name;
+    o.textContent=(r.current?'In corso':day(r.start)+' – '+hm(r.end))+' · '+usd(r.total)+' USDC · '+r.name;return o}));$('run').value=run}
+$('run').onchange=e=>{run=e.target.value;e.target.blur();poll()};
+function render(d){last=d;skew=d.now-Date.now()/1000;runs(d.runs);
+  if(d.archived)state('','Prova conclusa');else if(d.halt)state('bad','Fermo per protezione: '+d.halt);else if(d.alive)state('good','In esecuzione');else state('','Nessun segnale recente dal bot');
+  $('mode').textContent=(d.dry_run?'Simulazione':'REALE')+(d.archived?'':' · capitale '+num(d.bankroll,0)+' USDC');
   $('total').textContent=usd(d.total);$('totalS').textContent='USDC, commissioni comprese';
   $('today').textContent=usd(d.today);$('todayS').textContent='limite di perdita '+num(d.budget)+' USDC';
   $('closed').textContent=d.closed;$('closedS').textContent=d.closed?`${d.wins} in guadagno · ${d.closed-d.wins} no`:'ancora nessuna';
@@ -198,7 +225,7 @@ function render(d){last=d;skew=d.now-Date.now()/1000;
   if(!d.trades.length)$('rows').innerHTML='<tr><td colspan="8" class="muted">Ancora nessuna operazione.</td></tr>';
   $('log').textContent=d.log.join('\n')||'Log non trovato.';
 }
-async function poll(){try{const r=await fetch('/api');if(!r.ok)throw 0;render(await r.json())}catch{state('bad','Dashboard scollegata o database non leggibile')}setTimeout(poll,2000)}
+let timer;async function poll(){clearTimeout(timer);const asked=run;try{const r=await fetch('/api?run='+encodeURIComponent(asked));if(!r.ok)throw 0;const d=await r.json();if(asked===run)render(d)}catch{state('bad','Dashboard scollegata o database non leggibile')}clearTimeout(timer);timer=setTimeout(poll,2000)}
 setInterval(()=>{const r=300-Math.floor(Date.now()/1000+skew)%300;$('clock').textContent=`Finestra attuale: chiude tra ${Math.floor(r/60)}:${String(r%60).padStart(2,'0')}`},500);
 addEventListener('resize',()=>last&&draw(last.curve));poll();
 </script></body></html>"""
@@ -211,9 +238,20 @@ def make_handler(settings: Settings, log_path: str):
                 return self.reply(403, "text/plain", "forbidden")
             if self.path == "/":
                 return self.reply(200, "text/html; charset=utf-8", PAGE)
-            if self.path == "/api":
+            url = urlsplit(self.path)
+            if url.path == "/api":
                 try:
-                    body = json.dumps(snapshot(settings, log_path, time.time()))
+                    runs = list_runs(settings.db_path)
+                    name = parse_qs(url.query).get("run", [""])[0]
+                    # only names from the listing are ever opened
+                    run = next((r for r in runs if r["name"] == name and not r["current"]), None)
+                    cfg, log = settings, log_path
+                    if run:
+                        old = Path(settings.db_path).resolve().with_name(run["name"])
+                        cfg = settings.model_copy(update={"db_path": str(old)})
+                        log = str(old.with_suffix(".log"))
+                    data = snapshot(cfg, log, time.time())
+                    body = json.dumps({**data, "runs": runs, "archived": run is not None})
                 except sqlite3.Error as e:
                     return self.reply(503, "text/plain", str(e))
                 return self.reply(200, "application/json", body)

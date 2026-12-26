@@ -19,10 +19,18 @@ from models import BookTop
 log = logging.getLogger("feeds")
 
 STALE_AFTER_S = 5.0
+GAMMA_HOST = "https://gamma-api.polymarket.com"
+USER_AGENT = "polybot/1.0"      # the CLOB answers 403 to urllib's default agent
 
 
 class FeedError(Exception):
     pass
+
+
+def _get_json(url: str):
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(req, timeout=3) as r:
+        return json.loads(r.read())
 
 
 class BinanceSpotFeed:
@@ -57,8 +65,7 @@ class ClobBookFeed:
 
     def top(self, token_id: str) -> BookTop:
         url = f"{self.host}/book?token_id={token_id}"
-        with urllib.request.urlopen(url, timeout=3) as r:
-            book = json.loads(r.read())
+        book = _get_json(url)
         bids = book.get("bids") or []
         asks = book.get("asks") or []
         if not bids or not asks:
@@ -78,10 +85,34 @@ class ClobBookFeed:
         return entry is None or (time.time() - entry[1]) > STALE_AFTER_S
 
 
-def fetch_market_window(clob_host: str, slug: str) -> dict:
-    """Resolve slug -> condition_id, token ids, fee rate, tick size from CLOB
-    market metadata. The engine verifies the slug template against this at
-    startup instead of trusting the template blindly."""
-    url = f"{clob_host.rstrip('/')}/markets?slug={slug}"
-    with urllib.request.urlopen(url, timeout=3) as r:
-        return json.loads(r.read())
+def fetch_market_window(clob_host: str, slug: str) -> dict | None:
+    """Resolve slug -> CLOB market metadata (token ids, fee rate, tick size).
+
+    The CLOB ignores `?slug=` and returns an unrelated first page, so the
+    slug is resolved to a condition id via Gamma (identifiers only, never
+    prices) and the metadata is read from the CLOB by condition id.
+    Returns None when the market isn't listed; raises if the CLOB answers
+    with a different market than the one requested."""
+    listed = _get_json(f"{GAMMA_HOST}/markets?slug={slug}")
+    if not listed:
+        return None
+    condition_id = listed[0]["conditionId"]
+    market = _get_json(f"{clob_host.rstrip('/')}/markets/{condition_id}")
+    if market.get("market_slug") != slug:
+        raise FeedError(f"asked for {slug}, got {market.get('market_slug')}")
+    info = _get_json(f"{clob_host.rstrip('/')}/clob-markets/{condition_id}")
+    market["fee_rate_bps"] = _fee_rate_bps(info)
+    return market
+
+
+def _fee_rate_bps(info: dict) -> int:
+    """`fd` holds the fee curve and is present only when fees apply. The
+    legacy base fee (`tbf`, 1000 or 0) is an on/off flag, not a rate."""
+    fd = info.get("fd")
+    if not fd:
+        if info.get("tbf") != 0:
+            raise FeedError("market charges fees but publishes no fee rate")
+        return 0
+    if fd.get("r") is None or fd.get("e") != 1:
+        raise FeedError(f"unsupported fee curve: {fd}")
+    return round(float(fd["r"]) * 10_000)

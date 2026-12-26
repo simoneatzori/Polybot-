@@ -1,7 +1,8 @@
 """Fee-aware edge math.
 
-Polymarket CLOB taker fee model (verify rate per-market from metadata):
-    fee = fee_rate * shares * min(price, 1 - price)
+Polymarket taker fee (https://docs.polymarket.com/trading/fees):
+    fee = shares * fee_rate * price * (1 - price)      rounded to 5 decimals
+Makers pay nothing. The rate is per-market (0.05 on BTC 5-minute markets).
 
 This is a HARD GATE: a signal whose net edge after fees is below MIN_EDGE
 must be rejected, not just logged.
@@ -11,11 +12,11 @@ from __future__ import annotations
 
 def taker_fee_per_share(price: float, fee_rate_bps: int) -> float:
     rate = fee_rate_bps / 10_000.0
-    return rate * min(price, 1.0 - price)
+    return rate * price * (1.0 - price)
 
 
 def taker_fee(price: float, size: float, fee_rate_bps: int) -> float:
-    return taker_fee_per_share(price, fee_rate_bps) * size
+    return round(taker_fee_per_share(price, fee_rate_bps) * size, 5)
 
 
 def directional_net_edge(probability: float, price: float, fee_rate_bps: int) -> float:

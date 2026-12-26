@@ -31,7 +31,7 @@ def mk_engine(tmp_path) -> Engine:
 def mk_market(window_start: int) -> MarketWindow:
     return MarketWindow("btc-test", "cid", "ytok", "ntok",
                         window_start, window_start + 300,
-                        fee_rate_bps=200, tick_size=0.01, min_order_size=1)
+                        fee_rate_bps=500, tick_size=0.01, min_order_size=1)
 
 
 def aligned_now() -> float:
@@ -78,6 +78,22 @@ def test_thin_edge_rejected_by_fee_gate(tmp_path):
     with patch.object(eng.clock, "now", return_value=t):
         assert eng.tick(market, yes, no) == []
     assert eng.store.stats()["orders"] == 0
+
+
+def test_pair_locks_min_edge_after_the_fees_actually_charged(tmp_path):
+    """Gate and fill must use the same (market) rate, whatever the config says."""
+    eng = mk_engine(tmp_path)
+    eng.arb.fee_rate_bps = 0
+    t = aligned_now()
+    market = mk_market(int(t - (t % 300)))
+    with patch.object(eng.clock, "now", return_value=t):
+        # net 0.5c after the real fee: below the 1c minimum
+        assert eng.tick(market, BookTop("ytok", 0.47, 0.48, 100, 100),
+                        BookTop("ntok", 0.48, 0.49, 100, 100)) == []
+        a, b = eng.tick(market, BookTop("ytok", 0.16, 0.17, 100, 100),
+                        BookTop("ntok", 0.79, 0.80, 100, 100))
+    cost = sum(r.fill.price * r.fill.size + r.fill.fee_paid for r in (a, b))
+    assert a.fill.size - cost >= eng.s.min_edge * a.fill.size
 
 
 def test_settlement_breaker_halts_engine(tmp_path):

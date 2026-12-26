@@ -83,7 +83,7 @@ daily PnL, loss streak, open exposure and halt status before the first tick.
 |---|---|
 | `config.py` | Pydantic v2 settings; DRY_RUN default; live-mode ack gate; full Kelly forbidden; daily loss % hard-capped at 5% |
 | `timeutil.py` | Server-synced clock, 5-min window alignment, entry-zone rule (no entries < 20s to close) |
-| `fees.py` | CLOB fee model `rate * min(p, 1-p)`; **hard** fee gate; tick rounding (down) |
+| `fees.py` | CLOB fee model `rate * p * (1-p)`; **hard** fee gate; tick rounding (down) |
 | `strategy.py` | `PairCostArb` (bounded downside — go live with this first) and `BrownianDirectional` (DRY_RUN data collection only) + EWMA vol with warm-up counter |
 | `maker.py` | `MakerPairQuoter`: passive two-sided pair quotes (sum ≤ 1 − MIN_EDGE) with reprice → taker-hedge → hold-with-alert escalation on one-sided fills |
 | `sizing.py` | Quarter-Kelly with probability shrinkage toward 0.5, min/max/bankroll-fraction caps, floor rounding |

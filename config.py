@@ -30,7 +30,7 @@ class Settings(BaseModel):
     # --- Strategy thresholds ---
     min_edge: float = 0.01                      # net-of-fee edge required (1 cent / share)
     min_prob: float = 0.55                      # min model probability for directional trades
-    fee_rate_bps: int = 200                     # taker fee in bps, refreshed from market metadata
+    fee_rate_bps: int = 500                     # taker fee rate; replaced by the market's own at every tick
     prob_shrinkage: float = 0.6                 # weight on model prob vs 0.5 prior
     max_spread: float = 0.06                    # skip directional entries on books wider than this
     dir_min_elapsed_s: float = 60.0             # directional needs elapsed time inside the window
@@ -62,7 +62,7 @@ class Settings(BaseModel):
 
     # --- Market ---
     window_seconds: int = 300                   # 5-minute up/down markets
-    market_slug_template: str = "bitcoin-up-or-down-{ts}"
+    market_slug_template: str = "btc-updown-5m-{ts}"
     tick_size: float = 0.01
     min_order_size: float = 1.0                 # shares
     entry_min_remaining_s: float = 20.0         # no entries closer than this to settlement

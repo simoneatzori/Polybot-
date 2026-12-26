@@ -174,6 +174,8 @@ class Engine:
             log.debug("degenerate book, skipping tick")
             return results
 
+        # gate on the same fee the fill will be charged
+        self.arb.fee_rate_bps = self.directional.fee_rate_bps = market.fee_rate_bps
         pair_signals = self.arb.evaluate(yes_book, no_book)
         if pair_signals:
             results.extend(self._execute_pair(pair_signals, market, yes_book, no_book))

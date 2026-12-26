@@ -16,7 +16,7 @@ from calibration import CalibrationTracker
 from config import LIVE_ACK_PHRASE, Settings, load_settings
 from executor import DryRunExecutor
 from fees import (directional_net_edge, pair_cost_net_edge, round_to_tick,
-                  taker_fee_per_share)
+                  taker_fee)
 from models import BookTop, MarketWindow, Order, Outcome, Side, deterministic_client_id
 from risk_gate import RiskGate
 from sizing import kelly_fraction, position_notional, shrink_probability
@@ -46,21 +46,22 @@ def test_entry_zone_blocks_near_settlement():
 
 
 # ----------------------------------------------------------------------- fees
-def test_fee_formula_uses_min_side():
-    # fee = rate * min(p, 1-p): symmetric around 0.5
-    assert taker_fee_per_share(0.30, 200) == pytest.approx(0.02 * 0.30)
-    assert taker_fee_per_share(0.70, 200) == pytest.approx(0.02 * 0.30)
+@pytest.mark.parametrize("price,fee", [(0.10, 0.45), (0.30, 1.05), (0.50, 1.25),
+                                       (0.70, 1.05), (0.90, 0.45)])
+def test_fee_matches_published_table(price, fee):
+    # docs.polymarket.com/trading/fees: 100 shares, BTC 5-minute rate 0.05
+    assert taker_fee(price, 100, 500) == pytest.approx(fee)
 
 
 def test_pair_cost_edge_net_of_fees():
-    # gross 3 cents, fees eat 2*0.02*~0.49 ≈ 1.96 cents -> ~1 cent net
-    net = pair_cost_net_edge(0.48, 0.49, 200)
-    assert 0.005 < net < 0.015
+    # gross 3 cents, fees eat 2*0.05*~0.25 ≈ 2.5 cents -> ~0.5 cents net
+    net = pair_cost_net_edge(0.48, 0.49, 500)
+    assert net == pytest.approx(0.005025)
 
 
 def test_fee_gate_kills_thin_arb():
-    """The article's $0.02 'risk-free' edge dies to a 200bps fee."""
-    net = pair_cost_net_edge(0.49, 0.49, 200)   # gross 0.02
+    """The article's $0.02 'risk-free' edge dies to the taker fee."""
+    net = pair_cost_net_edge(0.49, 0.49, 500)   # gross 0.02
     assert net < 0.01                            # below a 1-cent MIN_EDGE
 
 
@@ -71,7 +72,7 @@ def test_round_to_tick_rounds_down():
 
 def test_directional_net_edge():
     e = directional_net_edge(0.60, 0.50, 200)
-    assert e == pytest.approx(0.10 - 0.01)
+    assert e == pytest.approx(0.10 - 0.005)
 
 
 # --------------------------------------------------------------------- sizing
@@ -158,7 +159,7 @@ def book(token, bid, ask, bid_sz=100, ask_sz=100):
 
 
 def test_pair_arb_fires_only_above_net_edge():
-    arb = PairCostArb(min_edge=0.01, fee_rate_bps=200)
+    arb = PairCostArb(min_edge=0.01, fee_rate_bps=500)
     # fat edge: 0.45 + 0.45 = 0.90 -> fires both legs
     sigs = arb.evaluate(book("y", 0.44, 0.45), book("n", 0.44, 0.45))
     assert len(sigs) == 2 and all(s.paired for s in sigs)

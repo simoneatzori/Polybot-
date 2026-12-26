@@ -126,7 +126,7 @@ def test_one_sided_fill_then_taker_hedge(tmp_path):
     m = mk_market()
     q.tick(W + 60, m, book("y", 0.44, 0.55), book("n", 0.44, 0.55))
     # only YES gets crossed; NO ask cheap enough for a break-even-or-better
-    # taker hedge: 0.45 + 0.54 + fee(0.0092) = 0.9992 <= 1.01
+    # taker hedge: 0.45 + 0.54 + fee(0.0050) = 0.9950 <= 1.01
     q.tick(W + 70, m, book("y", 0.40, 0.45), book("n", 0.44, 0.54))
     assert q.state is QState.PARTIAL
     # after hedge_wait_s the quoter takes the other side

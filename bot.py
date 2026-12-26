@@ -63,12 +63,23 @@ def cmd_run() -> None:
         log.info("stopped by user")
 
 
+_market_cache: dict = {}        # slug -> MarketWindow, current window only
+_last_discovery_issue = ""
+
+
+def _log_discovery_issue(msg: str) -> None:
+    """Visible in the log, but once per distinct issue, not once per tick."""
+    global _last_discovery_issue
+    if msg != _last_discovery_issue:
+        log.warning("%s", msg)
+        _last_discovery_issue = msg
+
+
 def discover_current_market(settings, engine):
     """Resolve the current window's market via CLOB metadata.
 
     Returns None when the market for this window isn't tradeable yet.
-    Wire fetch_market_window() + slug template verification here; kept
-    separate so it can be integration-tested against the real API.
+    Resolved once per window, then served from cache.
     """
     from feeds import fetch_market_window
     from models import MarketWindow
@@ -76,29 +87,39 @@ def discover_current_market(settings, engine):
 
     start, end = window_bounds(engine.clock.now(), settings.window_seconds)
     slug = market_slug(settings.market_slug_template, start)
+    if slug in _market_cache:
+        return _market_cache[slug]
     try:
-        meta = fetch_market_window(settings.clob_host, slug)
+        m = fetch_market_window(settings.clob_host, slug)
     except Exception as e:  # noqa: BLE001
-        log.debug("market discovery failed for %s: %s", slug, e)
+        _log_discovery_issue(f"market discovery failed for {slug}: {e}")
         return None
-    data = meta.get("data") or []
-    if not data:
+    if m is None:
+        _log_discovery_issue(f"market {slug} not listed")
         return None
-    m = data[0]
+    if m.get("closed") or not m.get("accepting_orders"):
+        _log_discovery_issue(f"market {slug} not accepting orders")
+        return None
     tokens = m.get("tokens", [])
-    if len(tokens) < 2:
+    yes = next((t for t in tokens if t.get("outcome", "").upper() in ("YES", "UP")), None)
+    no = next((t for t in tokens if t.get("outcome", "").upper() in ("NO", "DOWN")), None)
+    if yes is None or no is None:
+        _log_discovery_issue(f"market {slug} has unexpected outcomes")
         return None
-    yes = next((t for t in tokens if t.get("outcome", "").upper() in ("YES", "UP")), tokens[0])
-    no = next((t for t in tokens if t.get("outcome", "").upper() in ("NO", "DOWN")), tokens[1])
-    return MarketWindow(
+    market = MarketWindow(
         slug=slug,
         condition_id=m.get("condition_id", ""),
         yes_token=yes["token_id"], no_token=no["token_id"],
         window_start=start, window_end=end,
-        fee_rate_bps=int(m.get("taker_base_fee", settings.fee_rate_bps)),
+        fee_rate_bps=m["fee_rate_bps"],
         tick_size=float(m.get("minimum_tick_size", settings.tick_size)),
         min_order_size=float(m.get("minimum_order_size", settings.min_order_size)),
     )
+    _market_cache.clear()
+    _market_cache[slug] = market
+    log.info("market found: %s (min order %g shares, taker fee rate %d bps)",
+             slug, market.min_order_size, market.fee_rate_bps)
+    return market
 
 
 def cmd_status() -> None:

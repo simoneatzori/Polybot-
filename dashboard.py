@@ -197,7 +197,13 @@ PAGE = r"""<!doctype html><html lang="it" data-theme="dark"><head><meta charset=
 html[data-theme=dark]{color-scheme:dark}html[data-theme=light]{color-scheme:light}
 *{box-sizing:border-box}body{margin:0;color:var(--ink);font:15px/1.45 "Segoe UI",system-ui,sans-serif;min-height:100vh;
 background:linear-gradient(var(--grid) 1px,transparent 1px) 0 0/100% 44px fixed,linear-gradient(90deg,var(--grid) 1px,transparent 1px) 0 0/44px 100% fixed,var(--page)}
-#bg{position:fixed;inset:0;width:100%;height:100%;z-index:-1;opacity:.3;pointer-events:none}
+/* only transforms move: the GPU slides ready-made layers, nothing is redrawn */
+#sky{position:fixed;inset:0;z-index:-1;overflow:hidden;contain:strict;pointer-events:none}
+#bg{position:absolute;left:0;top:0;width:200%;height:100%;opacity:.32}.move #bg{animation:drift 100s linear infinite;will-change:transform}
+#sky i{display:none;position:absolute;border-radius:2px}.move i{display:block!important;will-change:transform}
+#sky .h{left:-160px;width:160px;height:2px;background:linear-gradient(90deg,transparent,var(--series));animation:goh linear infinite}
+#sky .v{top:-160px;width:2px;height:160px;background:linear-gradient(transparent,var(--up));animation:gov linear infinite}
+@keyframes drift{to{transform:translateX(-50%)}}@keyframes goh{to{transform:translateX(calc(100vw + 160px))}}@keyframes gov{to{transform:translateY(calc(100vh + 160px))}}
 main{max-width:1080px;margin:auto;padding:24px 16px;display:grid;gap:16px}
 header{display:flex;flex-wrap:wrap;gap:8px 20px;align-items:center}h1{font-size:22px;margin:0;display:flex;align-items:center;gap:10px}h1 svg{width:30px;height:30px}h2{font-size:15px;margin:0 0 12px}
 .card{background:var(--card);border:1px solid var(--line);border-top:2px solid var(--series);border-radius:8px;padding:16px;min-width:0}
@@ -220,13 +226,14 @@ th{color:var(--ink2);font-weight:500;font-size:13px}.n{text-align:right}
 #tip,#btip{position:absolute;pointer-events:none;background:var(--solid);border:1px solid var(--line);border-radius:6px;padding:6px 9px;font-size:13px;white-space:nowrap;display:none}
 #rows tr[tabindex]{cursor:pointer}#rows tr[tabindex]:hover,#rows tr.sel{background:var(--line)}#rows tr.sel td:first-child{box-shadow:inset 3px 0 var(--series);padding-left:10px}
 pre{margin:0;font:12px/1.6 var(--mono);overflow-x:auto}
-</style></head><body><svg id="bg" aria-hidden="true"></svg><main>
+</style></head><body><div id="sky" aria-hidden="true"><svg id="bg"></svg></div><main>
 <header><h1><svg viewBox="0 0 30 30" aria-hidden="true"><g stroke-width="2"><path d="M6 8v18M24 3v17" stroke="var(--up)"/><path d="M15 5v19" stroke="var(--down)"/></g><g><rect x="3" y="13" width="6" height="9" rx="1" fill="var(--up)"/><rect x="12" y="9" width="6" height="10" rx="1" fill="var(--down)"/><rect x="21" y="6" width="6" height="10" rx="1" fill="var(--up)"/></g></svg>PolyBot</h1>
 <span><i class="dot" id="dot"></i><b id="state">…</b></span><span class="muted" id="mode"></span><span class="right muted" id="clock"></span>
 <details class="menu" id="menu"><summary>⚙ <span data-i="settings"></span></summary><div>
 <label><span data-i="language"></span><select id="lang"><option value="it">Italiano<option value="en">English</select></label>
 <label><span data-i="theme"></span><select id="theme"><option value="dark" data-i="dark"><option value="light" data-i="light"><option value="auto" data-i="auto"></select></label>
-<label><span data-i="background"></span><input type="checkbox" id="candles"></label></div></details></header>
+<label><span data-i="background"></span><input type="checkbox" id="candles"></label>
+<label><span data-i="motion"></span><input type="checkbox" id="motion"></label></div></details></header>
 <div class="bar"><i id="winbar"></i></div>
 <label class="muted"><span data-i="run"></span>: <select id="run"></select></label>
 <section class="tiles">
@@ -242,7 +249,7 @@ pre{margin:0;font:12px/1.6 var(--mono);overflow-x:auto}
 <details class="card" id="ops"><summary><span data-i="trades"></span> <span class="muted" id="count"></span></summary><p class="muted" data-i="hint"></p><div class="scroll"><table><thead><tr><th data-i="time"><th data-i="window"><th data-i="strategy"><th data-i="buys"><th class="n" data-i="cost"><th class="n" data-i="fees"><th data-i="winner"><th data-i="status"><th class="n" data-i="result"></tr></thead><tbody id="rows"></tbody></table></div></details>
 <section class="card"><h2 data-i="activity"></h2><pre id="log"></pre></section>
 </main><script>
-const I18N={it:{loc:'it-IT',settings:'Impostazioni',language:'Lingua',theme:'Tema',dark:'Scuro',light:'Chiaro',auto:'Come il sistema',background:'Candele BTC sullo sfondo',
+const I18N={it:{loc:'it-IT',settings:'Impostazioni',language:'Lingua',theme:'Tema',dark:'Scuro',light:'Chiaro',auto:'Come il sistema',background:'Candele BTC sullo sfondo',motion:'Sfondo in movimento',
 run:'Prova',total:'Risultato totale',totalS:'USDC, commissioni comprese',today:'Oggi (giorno UTC)',closed:'Operazioni chiuse',open:'In attesa di esito',
 live:'← Prezzo in tempo reale',h1:'Ultima ora',h4:'Ultime 4 ore',h24:'Ultime 24 ore',btc:'Prezzo reale di BTC',curve:'Risultato cumulato (USDC simulati)',
 source:"Linea tratteggiata: prezzo a inizio finestra. Fonte Binance BTC/USDT; Polymarket decide l'esito con Chainlink, che può differire di qualche dollaro.",
@@ -255,7 +262,7 @@ tip:(a,b)=>`totale ${a}`+(b?` · variazione ${b}`:''),current:'In corso',naked:'
 clock:v=>`Finestra attuale: chiude tra ${v}`,noOpenPrice:'Prezzo di inizio finestra non disponibile',diff:(a,b)=>`${a} dall'inizio della finestra (${b})`,stale:'Prezzo non aggiornato: Binance non raggiungibile',priceNow:v=>`Prezzo di BTC, ora ${v}`,
 title:(a,b)=>`${a} · finestra ${b}`,inProgress:'◷ In corso',buy:(s,p,t,g)=>`${s} a ${p} alle ${t}, con BTC a ${g} dall'inizio`,bought:v=>`Comprato ${v}.`,endAt:(g,s)=>` A fine finestra BTC era a ${g}: ha vinto ${s} (esito ufficiale).`,nowAt:g=>` Ora BTC è a ${g} dall'inizio.`,
 opposite:' Binance indicava il lato opposto: decide il prezzo Chainlink.',both:' Ha comprato entrambi i lati: il risultato non dipende da BTC.',mark:(v)=>`Compra ${v}`,at:'a',fromOpen:g=>`${g} dall'inizio`,range:'Periodo'},
-en:{loc:'en-GB',settings:'Settings',language:'Language',theme:'Theme',dark:'Dark',light:'Light',auto:'Same as system',background:'BTC candles in background',
+en:{loc:'en-GB',settings:'Settings',language:'Language',theme:'Theme',dark:'Dark',light:'Light',auto:'Same as system',background:'BTC candles in background',motion:'Moving background',
 run:'Run',total:'Total result',totalS:'USDC, fees included',today:'Today (UTC day)',closed:'Closed trades',open:'Awaiting result',
 live:'← Live price',h1:'Last hour',h4:'Last 4 hours',h24:'Last 24 hours',btc:'Real BTC price',curve:'Cumulative result (simulated USDC)',
 source:'Dashed line: price at the start of the window. Source: Binance BTC/USDT; Polymarket settles on Chainlink, which can differ by a few dollars.',
@@ -361,13 +368,18 @@ function drawBg(){const on=$('candles').checked;$('bg').style.display=on?'':'non
   const W=innerWidth,H=innerHeight,v=bgPts.map(p=>p[1]),lo=Math.min(...v),hi=Math.max(...v),n=Math.floor((v.length-1)/4),cw=W/n,y=a=>H*.12+(hi-a)/(hi-lo||1)*H*.76;let g='';
   for(let i=0;i<n;i++){const s=v.slice(i*4,i*4+5),o=s[0],c=s.at(-1),X=(i+.5)*cw,col=c>=o?'var(--up)':'var(--down)';
     g+=`<line x1="${X}" x2="${X}" y1="${y(Math.max(...s))-5}" y2="${y(Math.min(...s))+5}" stroke="${col}"/><rect x="${X-cw*.32}" y="${y(Math.max(o,c))}" width="${cw*.64}" height="${Math.max(2,Math.abs(y(o)-y(c)))}" fill="${col}"/>`}
-  $('bg').innerHTML=g}
+  $('bg').innerHTML=`<g>${g}</g><g transform="translate(${W})">${g}</g>`}      // twice, so the drift loops
 async function pollBg(){try{if($('candles').checked){const r=await fetch('/btc?range=24h');if(r.ok){bgPts=(await r.json()).points;drawBg()}}}catch{}}
 function setLang(){tx=I18N[lang];document.documentElement.lang=lang;for(const e of document.querySelectorAll('[data-i]'))e.textContent=tx[e.dataset.i];
   $('range').setAttribute('aria-label',tx.range);if(!btc)$('btitle').textContent=tx.btc;if(last)render(last);if(btc)drawBtc(btc);tick()}
 $('lang').value=lang;$('lang').onchange=e=>{lang=e.target.value;pref('lang',lang);setLang()};
 $('theme').value=document.documentElement.dataset.theme=pref('theme')||'dark';$('theme').onchange=e=>{document.documentElement.dataset.theme=e.target.value;pref('theme',e.target.value)};
 $('candles').checked=pref('candles')!=='0';$('candles').onchange=e=>{pref('candles',e.target.checked?'1':'0');drawBg();pollBg()};
+// light pulses along the 44px grid lines
+for(let i=0;i<10;i++){const p=document.createElement('i'),h=i%2===0;p.className=h?'h':'v';p.style[h?'top':'left']=44*(h?2+i*2:1+i*4)-1+'px';
+  p.style.animationDuration=9+i*7%8+'s';p.style.animationDelay=-i*3.7+'s';$('sky').append(p)}
+$('motion').checked=pref('motion')?pref('motion')==='1':!matchMedia('(prefers-reduced-motion:reduce)').matches;
+const move=()=>$('sky').classList.toggle('move',$('motion').checked);move();$('motion').onchange=()=>{pref('motion',$('motion').checked?'1':'0');move()};
 $('ops').open=pref('ops')!=='0';$('ops').ontoggle=()=>pref('ops',$('ops').open?'1':'0');
 addEventListener('click',e=>{if(!$('menu').contains(e.target))$('menu').open=false});
 addEventListener('keydown',e=>{if(e.key==='Escape')$('menu').open=false});

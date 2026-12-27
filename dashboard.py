@@ -112,6 +112,8 @@ def btc_window(start: int, now: float) -> dict:
     open_price = float(candles[0][1])
     points = [[start, open_price]] + [[c[0] / 1000 + 1, float(c[4])] for c in candles]
     data = {"now": now, "points": points, "price": points[-1][1], "open": open_price}
+    if len(btc_cache) >= 64:
+        btc_cache.pop(next(iter(btc_cache)), None)    # oldest entry
     btc_cache[start] = (now, data)
     return data
 
@@ -383,6 +385,9 @@ def make_handler(settings: Settings, log_path: str):
                 return self.reply(403, "text/plain", "forbidden")
             if self.path == "/":
                 return self.reply(200, "text/html; charset=utf-8", PAGE)
+            # another site open in the browser must not drive our Binance requests
+            if self.headers.get("Sec-Fetch-Site", "none") not in ("same-origin", "none"):
+                return self.reply(403, "text/plain", "forbidden")
             url = urlsplit(self.path)
             if url.path == "/btc":
                 rng = parse_qs(url.query).get("range", ["1h"])[0]

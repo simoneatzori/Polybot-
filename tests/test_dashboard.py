@@ -121,3 +121,28 @@ def test_btc_window_is_cached_for_good_only_once_finished(monkeypatch):
     dashboard.btc_window(1500, 1900.0)               # was still running: ask again
     dashboard.btc_window(1500, 9999.0)               # finished: never again
     assert len(calls) == 2
+
+
+def test_btc_cache_stays_bounded(monkeypatch):
+    monkeypatch.setattr(dashboard, "_get_json", lambda url: [[0, "1", "1", "1", "1"]])
+    monkeypatch.setattr(dashboard, "btc_cache", {})
+    for i in range(200):
+        dashboard.btc_window(300 * i, 1e6)
+    assert len(dashboard.btc_cache) <= 64
+
+
+def test_requests_from_other_sites_are_refused(monkeypatch):
+    calls = []
+    monkeypatch.setattr(dashboard, "btc_history", lambda rng, now: calls.append(rng) or {})
+    handler = dashboard.make_handler(Settings(), "missing.log")
+
+    def get(site):
+        h = handler.__new__(handler)
+        h.path = "/btc?range=1h"
+        h.headers = {"Host": f"127.0.0.1:{dashboard.PORT}", "Sec-Fetch-Site": site}
+        codes = []
+        h.reply = lambda code, ctype, body: codes.append(code)
+        h.do_GET()
+        return codes
+    assert get("cross-site") == [403] and get("same-site") == [403] and calls == []
+    assert get("same-origin") == [200] and calls == ["1h"]

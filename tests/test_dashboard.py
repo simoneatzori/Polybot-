@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sqlite3
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -146,3 +147,13 @@ def test_requests_from_other_sites_are_refused(monkeypatch):
         return codes
     assert get("cross-site") == [403] and get("same-site") == [403] and calls == []
     assert get("same-origin") == [200] and calls == ["1h"]
+
+
+def test_a_run_is_alive_while_its_log_is_fresh():
+    now = 1_800_000_000.0
+
+    def line(age):
+        return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now - age)) + ",000 INFO x"
+    assert dashboard.is_alive([line(900), line(100), "a traceback line"], now)
+    assert not dashboard.is_alive([line(900)], now)
+    assert not dashboard.is_alive([], now)

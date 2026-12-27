@@ -11,7 +11,6 @@ import json
 import re
 import sqlite3
 import sys
-import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -23,7 +22,6 @@ from feeds import _get_json
 PORT = 8787
 ALIVE_S = 360       # an idle bot only leaves a trace at each new 5-minute window
 PAIRS = ("pair_cost_arb", "pair_cost_maker")
-heartbeat = {"ts": 0.0}
 BTC_RANGES = {"1h": ("1m", 60, 60), "4h": ("1m", 60, 240), "24h": ("5m", 300, 288)}
 btc_cache: dict[str | int, tuple[float, dict]] = {}
 
@@ -34,21 +32,24 @@ def connect(path: str) -> sqlite3.Connection:
     return c
 
 
-def watch(path: str, log_path: str) -> None:
-    """The bot's pulse: it commits to the database (data_version changes) or,
-    when the order book is empty, only writes warnings to the log."""
-    conn, last = None, None
-    while True:
+def log_tail(path: str, size: int = 65536) -> list[str]:
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - size))
+            return f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return []
+
+
+def is_alive(lines: list[str], now: float) -> bool:
+    """The bot's pulse: it logs at least once per 5-minute window."""
+    for line in reversed(lines):
         try:
-            conn = conn or connect(path)
-            log_size = Path(log_path).stat().st_size if Path(log_path).exists() else 0
-            v = (conn.execute("PRAGMA data_version").fetchone()[0], log_size)
-            if last is not None and v != last:
-                heartbeat["ts"] = time.time()
-            last = v
-        except sqlite3.Error:
-            conn, last = None, None
-        time.sleep(1)
+            return now - time.mktime(time.strptime(line[:19], "%Y-%m-%d %H:%M:%S")) < ALIVE_S
+        except ValueError:
+            continue
+    return False
 
 
 def collapse(lines: list[str]) -> list[str]:
@@ -80,7 +81,8 @@ def list_runs(current: str) -> list[dict]:
         is_current = p == Path(current).resolve()
         if start or is_current:
             runs.append({"name": p.name, "start": start, "end": end, "total": total,
-                         "current": is_current})
+                         "current": is_current,
+                         "live": is_alive(log_tail(str(p.with_suffix(".log")), 4096), time.time())})
     return sorted(runs, key=lambda r: (r["current"], r["start"] or 0), reverse=True)
 
 
@@ -165,19 +167,12 @@ def snapshot(s: Settings, log_path: str, now: float) -> dict:
         else:
             curve.append({"ts": t["settled_ts"], "pnl": total, "delta": t["pnl"]})
     midnight = int(now) - int(now) % 86400
-    try:
-        with open(log_path, "rb") as f:
-            f.seek(0, 2)
-            f.seek(max(0, f.tell() - 65536))
-            log = f.read().decode("utf-8", "replace").splitlines()
-        log = collapse(log)[-14:]
-    except OSError:
-        log = []
-    beat = heartbeat["ts"]
+    lines = log_tail(log_path)
+    log = collapse(lines)[-14:]
     return {
         "now": now, "dry_run": s.dry_run, "bankroll": s.bankroll,
         "halt": halt["value"] if halt else None,
-        "alive": bool(beat) and now - beat < ALIVE_S, "beat": beat or None,
+        "alive": is_alive(lines, now),
         "total": total, "today": sum(t["pnl"] for t in closed if t["settled_ts"] >= midnight),
         "budget": s.daily_loss_budget,
         "closed": len(closed), "wins": sum(t["pnl"] > 0 for t in closed),
@@ -197,18 +192,15 @@ PAGE = r"""<!doctype html><html lang="it" data-theme="dark"><head><meta charset=
 html[data-theme=dark]{color-scheme:dark}html[data-theme=light]{color-scheme:light}
 *{box-sizing:border-box}body{margin:0;color:var(--ink);font:15px/1.45 "Segoe UI",system-ui,sans-serif;min-height:100vh;
 background:linear-gradient(var(--grid) 1px,transparent 1px) 0 0/100% 44px fixed,linear-gradient(90deg,var(--grid) 1px,transparent 1px) 0 0/44px 100% fixed,var(--page)}
-/* only transforms move: the GPU slides ready-made layers, nothing is redrawn */
 #sky{position:fixed;inset:0;z-index:-1;overflow:hidden;contain:strict;pointer-events:none}
-#bg{position:absolute;left:0;top:0;width:200%;height:100%;opacity:.32}.move #bg{animation:drift 100s linear infinite;will-change:transform}
+#bg{position:absolute;left:0;top:0;width:200%;height:100%;opacity:.32}.move #bg{will-change:transform}
 #sky i{display:none;position:absolute;border-radius:2px}.move i{display:block!important;will-change:transform}
-#sky .h{left:-160px;width:160px;height:2px;background:linear-gradient(90deg,transparent,var(--series));animation:goh linear infinite}
-#sky .v{top:-160px;width:2px;height:160px;background:linear-gradient(transparent,var(--up));animation:gov linear infinite}
-@keyframes drift{to{transform:translateX(-50%)}}@keyframes goh{to{transform:translateX(calc(100vw + 160px))}}@keyframes gov{to{transform:translateY(calc(100vh + 160px))}}
+#sky .h{left:-160px;width:160px;height:2px;background:linear-gradient(90deg,transparent,var(--series))}
+#sky .v{top:-160px;width:2px;height:160px;background:linear-gradient(transparent,var(--up))}
 main{max-width:1080px;margin:auto;padding:24px 16px;display:grid;gap:16px}
 header{display:flex;flex-wrap:wrap;gap:8px 20px;align-items:center}h1{font-size:22px;margin:0;display:flex;align-items:center;gap:10px}h1 svg{width:30px;height:30px}h2{font-size:15px;margin:0 0 12px}
 .card{background:var(--card);border:1px solid var(--line);border-top:2px solid var(--series);border-radius:8px;padding:16px;min-width:0}
-.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:7px;background:#fbb315}.good{background:var(--up);animation:pulse 2s infinite}.bad{background:var(--down)}
-@keyframes pulse{0%{box-shadow:0 0 0 0 var(--up)}70%,100%{box-shadow:0 0 0 8px transparent}}@media(prefers-reduced-motion:reduce){.good{animation:none}}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:7px;background:#fbb315}.good{background:var(--up);box-shadow:0 0 8px var(--up)}.bad{background:var(--down)}
 .muted{color:var(--ink2);font-size:13px}.right{margin-left:auto}.up{color:var(--up)}.down{color:var(--down)}
 select,button,.menu>summary{font:inherit;color:var(--ink);background:var(--solid);border:1px solid var(--line);border-radius:6px;padding:6px 10px;max-width:100%;cursor:pointer}
 :focus-visible{outline:2px solid var(--series);outline-offset:2px}
@@ -306,13 +298,13 @@ function draw(c){
 const day=t=>new Date(t*1000).toLocaleDateString(tx.loc,{day:'2-digit',month:'2-digit'})+' '+hm(t);
 function runs(list){const key=lang+JSON.stringify(list);if(key===runsKey||document.activeElement===$('run')&&runsKey)return;runsKey=key;
   $('run').replaceChildren(...list.map(r=>{const o=document.createElement('option');o.value=r.current?'':r.name;
-    o.textContent=(r.current?tx.current:day(r.start)+' – '+hm(r.end))+' · '+usd(r.total)+' USDC · '+r.name;return o}));$('run').value=run}
+    o.textContent=(r.live?tx.current:r.start?day(r.start)+' – '+hm(r.end):'–')+' · '+usd(r.total)+' USDC · '+r.name;return o}));$('run').value=run}
 $('run').onchange=e=>{run=e.target.value;e.target.blur();if(sel)pick(null);poll()};
 function render(d){last=d;skew=d.now-Date.now()/1000;runs(d.runs);
   if(d.archived)state('',tx.ended);else if(d.halt)state('bad',tx.halted+d.halt);else if(d.alive)state('good',tx.running);else state('',tx.silent);
-  $('mode').textContent=(d.dry_run?tx.sim:tx.real)+(d.archived?'':tx.capital(num(d.bankroll,0)));
+  $('mode').textContent=(d.dry_run?tx.sim:tx.real)+(d.other?'':tx.capital(num(d.bankroll,0)));
   $('total').textContent=usd(d.total);$('total').className='val'+tone(d.total);
-  $('today').textContent=usd(d.today);$('today').className='val'+tone(d.today);$('todayS').textContent=d.budget?tx.limit(num(d.budget)):tx.noLimit;
+  $('today').textContent=usd(d.today);$('today').className='val'+tone(d.today);$('todayS').textContent=d.other?'':d.budget?tx.limit(num(d.budget)):tx.noLimit;
   $('closed').textContent=d.closed;$('closedS').textContent=d.closed?tx.wins(d.wins,d.closed-d.wins):tx.none;
   $('wbar').hidden=!d.closed;$('wbar').firstChild.style.width=(d.closed?d.wins/d.closed*100:0)+'%';
   $('open').textContent=d.open;$('openS').textContent=d.open?tx.locked(usd(d.locked)):tx.noOpen;
@@ -376,10 +368,13 @@ $('lang').value=lang;$('lang').onchange=e=>{lang=e.target.value;pref('lang',lang
 $('theme').value=document.documentElement.dataset.theme=pref('theme')||'dark';$('theme').onchange=e=>{document.documentElement.dataset.theme=e.target.value;pref('theme',e.target.value)};
 $('candles').checked=pref('candles')!=='0';$('candles').onchange=e=>{pref('candles',e.target.checked?'1':'0');drawBg();pollBg()};
 // light pulses along the 44px grid lines
-for(let i=0;i<10;i++){const p=document.createElement('i'),h=i%2===0;p.className=h?'h':'v';p.style[h?'top':'left']=44*(h?2+i*2:1+i*4)-1+'px';
-  p.style.animationDuration=9+i*7%8+'s';p.style.animationDelay=-i*3.7+'s';$('sky').append(p)}
+const pulses=Array.from({length:10},(_,i)=>{const p=document.createElement('i'),h=i%2===0;p.className=h?'h':'v';p.style[h?'top':'left']=44*(h?2+i*2:1+i*4)-1+'px';$('sky').append(p);return{p,h,secs:9+i*7%8,at:i*3.7}});
+// one timer, ten steps a second: CSS animations repaint at 60 and eat the CPU without a GPU
+function step(){if(document.hidden||!$('motion').checked)return;const t=performance.now()/1000;
+  $('bg').style.transform=`translateX(${-Math.round(t%100/100*innerWidth)}px)`;
+  for(const q of pulses){const d=Math.round((t+q.at)%q.secs/q.secs*((q.h?innerWidth:innerHeight)+160));q.p.style.transform=q.h?`translateX(${d}px)`:`translateY(${d}px)`}}
 $('motion').checked=pref('motion')?pref('motion')==='1':!matchMedia('(prefers-reduced-motion:reduce)').matches;
-const move=()=>$('sky').classList.toggle('move',$('motion').checked);move();$('motion').onchange=()=>{pref('motion',$('motion').checked?'1':'0');move()};
+const move=()=>$('sky').classList.toggle('move',$('motion').checked);move();$('motion').onchange=()=>{pref('motion',$('motion').checked?'1':'0');move()};setInterval(step,100);
 $('ops').open=pref('ops')!=='0';$('ops').ontoggle=()=>pref('ops',$('ops').open?'1':'0');
 addEventListener('click',e=>{if(!$('menu').contains(e.target))$('menu').open=false});
 addEventListener('keydown',e=>{if(e.key==='Escape')$('menu').open=false});
@@ -427,7 +422,8 @@ def make_handler(settings: Settings, log_path: str):
                         cfg = settings.model_copy(update={"db_path": str(old)})
                         log = str(old.with_suffix(".log"))
                     data = snapshot(cfg, log, time.time())
-                    body = json.dumps({**data, "runs": runs, "archived": run is not None})
+                    body = json.dumps({**data, "runs": runs, "other": run is not None,
+                                       "archived": run is not None and not data["alive"]})
                 except sqlite3.Error as e:
                     return self.reply(503, "text/plain", str(e))
                 return self.reply(200, "application/json", body)
@@ -450,6 +446,5 @@ def make_handler(settings: Settings, log_path: str):
 if __name__ == "__main__":
     cfg = load_settings()
     log_file = sys.argv[1] if len(sys.argv) > 1 else "polybot.log"
-    threading.Thread(target=watch, args=(cfg.db_path, log_file), daemon=True).start()
     print(f"Dashboard: http://127.0.0.1:{PORT}  (db: {cfg.db_path}, log: {log_file})", flush=True)
     ThreadingHTTPServer(("127.0.0.1", PORT), make_handler(cfg, log_file)).serve_forever()

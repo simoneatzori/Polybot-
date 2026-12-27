@@ -27,6 +27,7 @@ class Settings(BaseModel):
     live_trading_ack: str = ""
     sim_latency_s: float = Field(default=0.0, ge=0, le=5)   # DRY_RUN: delay before each fill, on fresh prices
     halt_on_unhedged: bool = True               # False is DRY_RUN only: keep collecting data
+    realtime_feeds: bool = False                # websocket prices, both sides read at the same instant
     kill_switch_file: str = "KILL_SWITCH"       # touch this file to halt instantly
 
     # --- Strategy thresholds ---
@@ -36,6 +37,7 @@ class Settings(BaseModel):
     prob_shrinkage: float = 0.6                 # weight on model prob vs 0.5 prior
     max_spread: float = 0.06                    # skip directional entries on books wider than this
     dir_min_elapsed_s: float = 60.0             # directional needs elapsed time inside the window
+    vol_sample_s: float = Field(default=0.0, ge=0)   # min seconds between vol samples (0 = every tick)
     vol_min_samples: int = 30                   # EWMA vol warm-up before directional trades
 
     # --- Maker pair quoting ---
@@ -171,12 +173,14 @@ def load_settings(env: dict | None = None) -> Settings:
         "LIVE_TRADING_ACK": ("live_trading_ack", str),
         "SIM_LATENCY_S": ("sim_latency_s", float),
         "HALT_ON_UNHEDGED": ("halt_on_unhedged", _bool),
+        "REALTIME_FEEDS": ("realtime_feeds", _bool),
         "MIN_EDGE": ("min_edge", float),
         "MIN_PROB": ("min_prob", float),
         "FEE_RATE_BPS": ("fee_rate_bps", int),
         "PROB_SHRINKAGE": ("prob_shrinkage", float),
         "MAX_SPREAD": ("max_spread", float),
         "DIR_MIN_ELAPSED_S": ("dir_min_elapsed_s", float),
+        "VOL_SAMPLE_S": ("vol_sample_s", float),
         "VOL_MIN_SAMPLES": ("vol_min_samples", int),
         "MAKER_ENABLED": ("maker_enabled", _bool),
         "MAKER_FEE_BPS": ("maker_fee_bps", int),

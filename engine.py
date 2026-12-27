@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import time
 from dataclasses import replace
 
 from calibration import CalibrationTracker
@@ -46,6 +47,7 @@ HALT_KV_KEY = "halt_reason"
 HWM_KV_KEY = "high_water_mark"
 PAIR_STRATEGY = "pair_cost_arb"
 PAIR_STRATEGIES = frozenset({PAIR_STRATEGY, MAKER_STRATEGY})
+LOG_REPEAT_S = 1.5              # a fast loop must not flood the log
 RESOLUTION_RETRY_S = 5.0        # between two requests for the same window
 RESOLUTION_LATE_S = 600.0       # warn when a result is still missing
 WINDOW_OPEN_MAX_DELAY_S = 5.0   # a later first price is not the window's open
@@ -61,6 +63,8 @@ class Engine:
         self.resolver = resolver              # slug -> True (UP) / False / None
         self._next_resolution_try: dict[str, float] = {}
         self._late_warned: set[str] = set()
+        self._last_logged: dict[str, float] = {}
+        self._last_vol_ts = 0.0
         self.clock = Clock()
         self.store = store or Store(settings.db_path)
         self.gate = RiskGate(
@@ -146,7 +150,9 @@ class Engine:
     def _persist_risk_state(self) -> None:
         if self.gate.halted and self.store.kv_get(HALT_KV_KEY) != self.gate.halt_reason:
             self.store.kv_set(HALT_KV_KEY, self.gate.halt_reason)
-        self.store.kv_set(HWM_KV_KEY, f"{self.gate.high_water_mark:.6f}")
+        hwm = f"{self.gate.high_water_mark:.6f}"
+        if self.store.kv_get(HWM_KV_KEY) != hwm:
+            self.store.kv_set(HWM_KV_KEY, hwm)
 
     # ------------------------------------------------------------------ tick
     def tick(self, market: MarketWindow, yes_book: BookTop, no_book: BookTop,
@@ -157,7 +163,9 @@ class Engine:
         # Always track vol and window open/close, even outside the entry zone:
         # settlement and the next window's signal depend on it.
         if spot is not None:
-            self.vol.update(spot, now)
+            if now - self._last_vol_ts >= self.s.vol_sample_s:
+                self.vol.update(spot, now)
+                self._last_vol_ts = now
             self._track_window(now, spot)
 
         if self.gate.halted:
@@ -323,7 +331,8 @@ class Engine:
             side="BUY", price=sig.price, size=size, strategy=sig.strategy,
             dry_run=self.s.dry_run, prob=None)
         if not is_new:
-            log.info("duplicate order suppressed (%s)", order.client_id[:8])
+            if self._may_log(order.client_id):
+                log.info("duplicate order suppressed (%s)", order.client_id[:8])
             return None
         res = self.executor.submit(order, book)
         if res.accepted and res.fill:
@@ -373,7 +382,8 @@ class Engine:
             side="BUY", price=sig.price, size=size, strategy=sig.strategy,
             dry_run=self.s.dry_run, prob=sig.probability)
         if not is_new:
-            log.info("duplicate order suppressed (%s)", order.client_id[:8])
+            if self._may_log(order.client_id):
+                log.info("duplicate order suppressed (%s)", order.client_id[:8])
             return None
 
         res = self.executor.submit(order, book)
@@ -387,8 +397,16 @@ class Engine:
             self.store.set_order_status(order.client_id, "rejected")
         return res
 
+    def _may_log(self, what: str) -> bool:
+        now = time.monotonic()
+        if now - self._last_logged.get(what, -LOG_REPEAT_S) < LOG_REPEAT_S:
+            return False
+        self._last_logged[what] = now
+        return True
+
     def _log_denial(self, reason: str, note: str) -> None:
-        log.warning("risk gate denied: %s (%s)", reason, note)
+        if self._may_log(reason):
+            log.warning("risk gate denied: %s (%s)", reason, note)
         if reason in ("kill_switch", "daily_loss_limit", "consecutive_losses",
                       "max_drawdown"):
             self.notifier.send(f"⛔ ENGINE HALTED: {reason}")

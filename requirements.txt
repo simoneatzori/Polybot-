@@ -2,6 +2,9 @@
 pydantic>=2.5,<3
 pytest>=8
 
+# Only with REALTIME_FEEDS=true
+websockets>=14,<17
+
 # Live trading only — install AFTER auditing, pin the exact version
 # py-clob-client==<pinned-audited-version>
 # web3==<pinned-audited-version>          # for one-time allowance approvals

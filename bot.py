@@ -32,6 +32,7 @@ def cmd_run() -> None:
     settings = load_settings()
     engine = Engine(settings)
     engine.startup_checks()
+    read = build_reader(settings, engine)
 
     log.info("Entering main loop (poll every %.1fs). Ctrl-C to stop.",
              settings.poll_interval_s)
@@ -43,24 +44,37 @@ def cmd_run() -> None:
                           engine.gate.halt_reason)
                 time.sleep(10)
                 continue
+            pause = settings.poll_interval_s
             try:
+                if settings.realtime_feeds:
+                    # the opening price does not wait for the new market's books
+                    engine._track_window(engine.clock.now(), engine.spot_feed.poll())
                 market = discover_current_market(settings, engine)
                 if market is not None:
-                    yes = engine.book_feed.top(market.yes_token)
-                    no = engine.book_feed.top(market.no_token)
-                    spot = engine.spot_feed.poll()
-                    engine.tick(market, yes, no, spot)
+                    engine.tick(market, *read(market))
                 else:
                     # keep window open/close tracking alive even when the
                     # market isn't tradeable, so settlement never starves
                     spot = engine.spot_feed.poll()
                     engine._track_window(engine.clock.now(), spot)
+                    pause = max(pause, 1.0)
                 engine.settle_expired()
             except Exception as e:  # noqa: BLE001
                 log.warning("tick error: %s", e)
-            time.sleep(settings.poll_interval_s)
+                pause = max(pause, 1.0)
+            time.sleep(pause)
     except KeyboardInterrupt:
         log.info("stopped by user")
+
+
+def build_reader(settings, engine):
+    """How the loop reads (YES book, NO book, BTC price) for a market."""
+    if settings.realtime_feeds:
+        from realtime import RealtimeBookFeed, RealtimeSpotFeed
+        books, engine.spot_feed = RealtimeBookFeed(), RealtimeSpotFeed()
+        return lambda m: (*books.pair(m.yes_token, m.no_token), engine.spot_feed.poll())
+    return lambda m: (engine.book_feed.top(m.yes_token),
+                      engine.book_feed.top(m.no_token), engine.spot_feed.poll())
 
 
 _market_cache: dict = {}        # slug -> MarketWindow, current window only

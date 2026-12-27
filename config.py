@@ -87,10 +87,8 @@ class Settings(BaseModel):
     @field_validator("max_daily_loss_pct")
     @classmethod
     def _daily_loss_pct_sane(cls, v: float) -> float:
-        if not 0 < v <= 0.05:
-            raise ValueError(
-                "max_daily_loss_pct must be in (0, 0.05] — the engine is built "
-                "around a hard daily loss cap; disabling it is not supported")
+        if not 0 <= v <= 0.05:
+            raise ValueError("max_daily_loss_pct must be in [0, 0.05]")
         return v
 
     @field_validator("max_drawdown_pct")
@@ -113,6 +111,18 @@ class Settings(BaseModel):
         if not 0 <= v <= 0.05:
             raise ValueError("hedge_max_loss_per_share must be in [0, 0.05]")
         return v
+
+    @model_validator(mode="after")
+    def _daily_loss_cap_required_live(self) -> "Settings":
+        if self.max_daily_loss_pct == 0 and not self.dry_run:
+            raise ValueError("max_daily_loss_pct = 0 (no daily loss cap) is DRY_RUN only")
+        return self
+
+    @property
+    def daily_loss_budget(self) -> float:
+        """The tighter daily loss limit, for display; 0 = no limit."""
+        limits = (self.max_daily_loss, self.bankroll * self.max_daily_loss_pct)
+        return min((x for x in limits if x > 0), default=0.0)
 
     @model_validator(mode="after")
     def _quote_timers_sane(self) -> "Settings":

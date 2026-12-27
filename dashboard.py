@@ -140,7 +140,7 @@ def snapshot(s: Settings, log_path: str, now: float) -> dict:
         "halt": halt["value"] if halt else None,
         "alive": bool(beat) and now - beat < ALIVE_S, "beat": beat or None,
         "total": total, "today": sum(t["pnl"] for t in closed if t["settled_ts"] >= midnight),
-        "budget": min(s.max_daily_loss, s.bankroll * s.max_daily_loss_pct),
+        "budget": s.daily_loss_budget,
         "closed": len(closed), "wins": sum(t["pnl"] > 0 for t in closed),
         "open": len(ordered) - len(closed),
         "locked": sum(t["locked"] or 0.0 for t in ordered if t["open"]),
@@ -214,7 +214,7 @@ function render(d){last=d;skew=d.now-Date.now()/1000;runs(d.runs);
   if(d.archived)state('','Prova conclusa');else if(d.halt)state('bad','Fermo per protezione: '+d.halt);else if(d.alive)state('good','In esecuzione');else state('','Nessun segnale recente dal bot');
   $('mode').textContent=(d.dry_run?'Simulazione':'REALE')+(d.archived?'':' · capitale '+num(d.bankroll,0)+' USDC');
   $('total').textContent=usd(d.total);$('totalS').textContent='USDC, commissioni comprese';
-  $('today').textContent=usd(d.today);$('todayS').textContent='limite di perdita '+num(d.budget)+' USDC';
+  $('today').textContent=usd(d.today);$('todayS').textContent=d.budget?'limite di perdita '+num(d.budget)+' USDC':'nessun limite di perdita';
   $('closed').textContent=d.closed;$('closedS').textContent=d.closed?`${d.wins} in guadagno · ${d.closed-d.wins} no`:'ancora nessuna';
   $('open').textContent=d.open;$('openS').textContent=d.open?'risultato coppie complete '+usd(d.locked):'nessuna posizione aperta';
   draw(d.curve);$('rows').replaceChildren(...d.trades.map(t=>{const tr=document.createElement('tr');

@@ -129,7 +129,7 @@ def cmd_status() -> None:
                    .replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
     print("store:", store.stats())
     print(f"today pnl: {store.daily_pnl(midnight):+.2f} "
-          f"(budget {min(settings.max_daily_loss, settings.bankroll * settings.max_daily_loss_pct):.2f})")
+          f"(budget {settings.daily_loss_budget or float('inf'):.2f})")
     print(f"loss streak: {store.consecutive_losses()}")
     halt = store.kv_get(HALT_KV_KEY)
     print(f"halt: {halt or 'none'}")

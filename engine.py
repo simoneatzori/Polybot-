@@ -47,6 +47,7 @@ PAIR_STRATEGY = "pair_cost_arb"
 PAIR_STRATEGIES = frozenset({PAIR_STRATEGY, MAKER_STRATEGY})
 RESOLUTION_RETRY_S = 5.0        # between two requests for the same window
 RESOLUTION_LATE_S = 600.0       # warn when a result is still missing
+WINDOW_OPEN_MAX_DELAY_S = 5.0   # a later first price is not the window's open
 
 
 class Engine:
@@ -225,7 +226,13 @@ class Engine:
                 # for the previous window's close
                 self.store.record_window_close(self._current_window_start, spot)
             self._current_window_start = start
-            self._window_open_price = spot
+            # joined midway (restart, feed outage): the real open is unknown,
+            # so directional sits this window out
+            on_time = now - start <= WINDOW_OPEN_MAX_DELAY_S
+            self._window_open_price = spot if on_time else None
+            if not on_time:
+                log.info("window %d joined %.0fs late: no directional trades",
+                         start, now - start)
             self.store.record_window_open(start, spot)
 
     # ----------------------------------------------------------- pair legs

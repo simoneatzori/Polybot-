@@ -310,3 +310,41 @@ def test_directional_sizing_respects_remaining_budget(tmp_path):
     # worst case (premium AND entry fee) never exceeds the 1% budget
     assert fill.price * fill.size + fill.fee_paid <= 1.0 + 1e-9
     assert eng.gate.remaining_risk_budget < 0.5     # budget consumed
+
+
+# ------------------------------------------------- daily cap off (DRY_RUN only)
+def test_daily_loss_cap_can_be_disabled_in_dry_run(tmp_path):
+    e = mk_engine(tmp_path, max_daily_loss=0, max_daily_loss_pct=0)
+    e.gate.daily_pnl = -50.0
+    assert e.gate.check_order(2.0, 2.0).allowed
+    assert e.s.daily_loss_budget == 0
+
+
+def test_daily_loss_cap_cannot_be_disabled_live(tmp_path):
+    with pytest.raises(ValueError, match="DRY_RUN only"):
+        mk_settings(tmp_path, max_daily_loss=0, max_daily_loss_pct=0, dry_run=False)
+
+
+# --------------------------------------- window open price must be a real open
+def test_directional_skips_window_joined_midway(tmp_path):
+    e = mk_engine(tmp_path, vol_min_samples=2)
+    start = 600_000
+    for t in range(start + 150, start + 160):        # bot started mid-window
+        e.vol.update(50_000.0 + t % 2, t)
+        e._track_window(t, 50_000.0 + t % 2)
+    assert not e._directional_ready(start + 160)
+
+    for t in range(start + 301, start + 365):        # next window, seen from its open
+        e.vol.update(50_000.0 + t % 2, t)
+        e._track_window(t, 50_000.0 + t % 2)
+    assert e._directional_ready(start + 365)
+
+
+def test_directional_skips_window_whose_first_price_came_late(tmp_path):
+    e = mk_engine(tmp_path, vol_min_samples=2)
+    start = 600_000
+    e._track_window(start + 1, 50_000.0)
+    for t in range(start + 340, start + 370):        # feed down across the boundary
+        e.vol.update(50_000.0 + t % 2, t)
+        e._track_window(t, 50_000.0 + t % 2)
+    assert not e._directional_ready(start + 370)

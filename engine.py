@@ -302,11 +302,13 @@ class Engine:
         # UNHEDGED: first leg filled, second failed. This is a real position
         # with real downside. Stop trading, tell the human.
         self.store.set_order_status(res1.fill.order_client_id, "unhedged")
-        self.gate.halt("unhedged_pair_leg")
+        if self.s.halt_on_unhedged:
+            self.gate.halt("unhedged_pair_leg")
         self._persist_risk_state()
         msg = (f"🚨 UNHEDGED PAIR LEG on {market.slug}: "
                f"{sig_yes.outcome.value} filled, {sig_no.outcome.value} failed "
-               f"({res2.reason if res2 else 'duplicate/rejected'}). Engine halted.")
+               f"({res2.reason if res2 else 'duplicate/rejected'}). "
+               + ("Engine halted." if self.s.halt_on_unhedged else "Held to settlement."))
         log.error(msg)
         self.notifier.send(msg)
         return [res1]

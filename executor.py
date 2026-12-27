@@ -25,9 +25,11 @@ omit this entirely — without it the first live order fails. Run
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass
 
 from config import Settings
+from feeds import ClobBookFeed
 from fees import taker_fee, round_to_tick
 from models import BookTop, Fill, Order, Side
 
@@ -48,10 +50,15 @@ class ExecutionResult:
 
 class DryRunExecutor:
     """Pessimistic fill simulation: only fills up to displayed ask size,
-    never assumes price improvement."""
+    never assumes price improvement.
 
-    def __init__(self, settings: Settings) -> None:
+    With SIM_LATENCY_S the taker order arrives late, like a real one: it meets
+    the book as it is after the delay and, being FOK, fills completely within
+    its limit price or not at all."""
+
+    def __init__(self, settings: Settings, book_source=None) -> None:
         self.settings = settings
+        self._book_source = book_source or ClobBookFeed(settings.clob_host).top
         self._seen_ids: set[str] = set()
         self._resting: dict[str, Order] = {}
 
@@ -64,8 +71,19 @@ class DryRunExecutor:
             return ExecutionResult(False, reason="sim_supports_buy_only")
 
         price = round_to_tick(order.price, order.market.tick_size)
+        late = self.settings.sim_latency_s > 0
+        if late:
+            time.sleep(self.settings.sim_latency_s)
+            try:
+                book = self._book_source(
+                    order.market.yes_token if order.outcome.value == "YES"
+                    else order.market.no_token)
+            except Exception as e:  # noqa: BLE001 - nothing left to buy, or network
+                return self._missed(order, f"no_book: {e}")
         if book.ask > price:
-            return ExecutionResult(False, reason="ask_moved_above_limit")
+            return self._missed(order, "ask_moved_above_limit")
+        if late and book.ask_size < order.size:
+            return self._missed(order, "not_enough_size_left")
 
         fill_size = min(order.size, book.ask_size)
         if fill_size < order.market.min_order_size:
@@ -76,6 +94,12 @@ class DryRunExecutor:
         log.info("DRY_RUN fill %s %s %.2f @ %.2f fee=%.4f",
                  order.market.slug, order.outcome.value, fill_size, book.ask, fee)
         return ExecutionResult(True, fill=fill)
+
+    @staticmethod
+    def _missed(order: Order, reason: str) -> ExecutionResult:
+        log.info("DRY_RUN missed %s %s %s %.2f @ %.3f: %s", order.strategy,
+                 order.market.slug, order.outcome.value, order.size, order.price, reason[:40])
+        return ExecutionResult(False, reason=reason)
 
     # ---- passive (maker) orders ------------------------------------------
     def place_resting(self, order: Order, book: BookTop) -> ExecutionResult:

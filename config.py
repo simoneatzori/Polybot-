@@ -25,6 +25,8 @@ class Settings(BaseModel):
     # --- Safety ---
     dry_run: bool = True
     live_trading_ack: str = ""
+    sim_latency_s: float = Field(default=0.0, ge=0, le=5)   # DRY_RUN: delay before each fill, on fresh prices
+    halt_on_unhedged: bool = True               # False is DRY_RUN only: keep collecting data
     kill_switch_file: str = "KILL_SWITCH"       # touch this file to halt instantly
 
     # --- Strategy thresholds ---
@@ -118,6 +120,12 @@ class Settings(BaseModel):
             raise ValueError("max_daily_loss_pct = 0 (no daily loss cap) is DRY_RUN only")
         return self
 
+    @model_validator(mode="after")
+    def _unhedged_halt_required_live(self) -> "Settings":
+        if not self.halt_on_unhedged and not self.dry_run:
+            raise ValueError("halt_on_unhedged = false is DRY_RUN only")
+        return self
+
     @property
     def daily_loss_budget(self) -> float:
         """The tighter daily loss limit, for display; 0 = no limit."""
@@ -161,6 +169,8 @@ def load_settings(env: dict | None = None) -> Settings:
         "CLOB_HOST": ("clob_host", str),
         "DRY_RUN": ("dry_run", _bool),
         "LIVE_TRADING_ACK": ("live_trading_ack", str),
+        "SIM_LATENCY_S": ("sim_latency_s", float),
+        "HALT_ON_UNHEDGED": ("halt_on_unhedged", _bool),
         "MIN_EDGE": ("min_edge", float),
         "MIN_PROB": ("min_prob", float),
         "FEE_RATE_BPS": ("fee_rate_bps", int),

@@ -8,10 +8,13 @@ import sys
 import time
 from unittest.mock import patch
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from config import Settings
 from engine import Engine
+from executor import DryRunExecutor
 from models import BookTop, MarketWindow
 from notifier import TelegramNotifier
 from store import Store
@@ -140,3 +143,59 @@ def test_pair_not_started_when_a_leg_is_off_the_tick_grid(tmp_path):
                         BookTop("ntok", 0.77, 0.779, 100, 100)) == []
     assert eng.store.stats()["orders"] == 0
     assert not eng.gate.halted
+
+
+# ------------------------------------------------ simulated latency (DRY_RUN)
+def late_engine(tmp_path, books, **kw) -> Engine:
+    """Orders meet `books` (token -> book, or an exception), not what was seen."""
+    s = mk_engine(tmp_path).s.model_copy(update={"sim_latency_s": 0.001, **kw})
+
+    def source(token):
+        if isinstance(books[token], Exception):
+            raise books[token]
+        return books[token]
+    return Engine(s, store=Store(s.db_path), executor=DryRunExecutor(s, source),
+                  notifier=TelegramNotifier("", ""), resolver=lambda slug: False)
+
+
+SEEN = (BookTop("ytok", 0.44, 0.45, 100, 100), BookTop("ntok", 0.44, 0.45, 100, 100))
+
+
+def test_latency_fills_at_the_price_found_on_arrival(tmp_path):
+    eng = late_engine(tmp_path, {"ytok": BookTop("ytok", 0.42, 0.43, 100, 100), "ntok": SEEN[1]})
+    t = aligned_now()
+    with patch.object(eng.clock, "now", return_value=t):
+        results = eng.tick(mk_market(int(t - t % 300)), *SEEN)
+    assert [r.fill.price for r in results] == [0.43, 0.45]
+
+
+@pytest.mark.parametrize("late", [
+    BookTop("ytok", 0.45, 0.46, 100, 100),       # price ran away
+    BookTop("ytok", 0.44, 0.45, 100, 1.0),       # someone took most of it: FOK
+    RuntimeError("empty book")])
+def test_latency_missed_first_leg_risks_nothing(tmp_path, late):
+    eng = late_engine(tmp_path, {"ytok": late, "ntok": SEEN[1]})
+    t = aligned_now()
+    with patch.object(eng.clock, "now", return_value=t):
+        assert eng.tick(mk_market(int(t - t % 300)), *SEEN) == []
+    assert eng.gate.open_risk == 0 and not eng.gate.halted
+
+
+@pytest.mark.parametrize("halt", [True, False])
+def test_latency_missed_second_leg_is_held_and_settled(tmp_path, halt):
+    eng = late_engine(tmp_path, {"ytok": SEEN[0], "ntok": BookTop("ntok", 0.5, 0.51, 100, 100)},
+                      halt_on_unhedged=halt)
+    t = aligned_now()
+    start = int(t - t % 300)
+    with patch.object(eng.clock, "now", return_value=t):
+        assert len(eng.tick(mk_market(start), *SEEN)) == 1
+    assert eng.gate.halted is halt
+    assert eng.gate.open_risk > 0
+    assert eng.settle_expired(now=start + 400) == 1            # DOWN: the UP leg loses
+    assert eng.store.total_pnl() < 0
+    assert eng.gate.open_risk == pytest.approx(0)
+
+
+def test_unhedged_halt_cannot_be_disabled_live():
+    with pytest.raises(ValueError, match="DRY_RUN only"):
+        Settings(dry_run=False, halt_on_unhedged=False)

@@ -22,12 +22,13 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+from dataclasses import replace
 
 from calibration import CalibrationTracker
 from config import Settings
 from executor import ExecutionResult, build_executor
 from feeds import BinanceSpotFeed, ClobBookFeed, fetch_resolution
-from fees import taker_fee, taker_fee_per_share
+from fees import round_to_tick, taker_fee, taker_fee_per_share
 from models import BookTop, MarketWindow, Order, Outcome, Side, Signal
 from notifier import TelegramNotifier
 from reconciler import Reconciler
@@ -165,6 +166,11 @@ class Engine:
 
         books_ok = self._book_sane(yes_book) and self._book_sane(no_book)
 
+        # the tick can shrink mid-window, after the market was discovered
+        ticks = [b.tick_size for b in (yes_book, no_book) if b.tick_size]
+        if ticks:
+            market = replace(market, tick_size=min(ticks))
+
         # The maker quoter manages its own timers (place/reprice/hedge/cancel)
         # and must run every tick — including outside the entry zone, where
         # its job is tearing quotes down, not putting them up.
@@ -246,6 +252,13 @@ class Engine:
         sig_no = next(s for s in signals if s.outcome is Outcome.NO)
         pair_cost = sig_yes.price + sig_no.price
         if pair_cost <= 0:
+            return []
+        # a price off the tick grid is rounded below the ask and rejected:
+        # find out before the first leg fills, not after
+        if any(round_to_tick(s.price, market.tick_size) < s.price - 1e-9
+               for s in (sig_yes, sig_no)):
+            log.warning("pair skipped, price off the %g tick (%s)",
+                        market.tick_size, sig_yes.note)
             return []
 
         # worst case per share: one leg fills, the other fails -> we hold a

@@ -76,6 +76,7 @@ class ClobBookFeed:
             token_id=token_id,
             bid=float(best_bid["price"]), ask=float(best_ask["price"]),
             bid_size=float(best_bid["size"]), ask_size=float(best_ask["size"]),
+            tick_size=float(book["tick_size"]) if book.get("tick_size") else None,
         )
         self._last[token_id] = (top, time.time())
         return top

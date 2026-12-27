@@ -24,6 +24,7 @@ class BookTop:
     ask: float
     bid_size: float
     ask_size: float
+    tick_size: float | None = None     # current tick; it can change mid-window
 
     @property
     def mid(self) -> float:

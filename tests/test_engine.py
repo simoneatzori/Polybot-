@@ -116,3 +116,27 @@ def test_settlement_breaker_halts_engine(tmp_path):
     d = eng.gate.check_order(1.0)
     assert not d.allowed and eng.gate.halted
     assert eng.calibration.n == len(rows)
+
+
+def test_pair_uses_the_tick_size_of_the_current_book(tmp_path):
+    """The tick shrinks from 0.01 to 0.001 inside a window: 0.779 must not be
+    rounded to 0.77, which rejected the second leg and left the first naked."""
+    eng = mk_engine(tmp_path)
+    t = aligned_now()
+    market = mk_market(int(t - (t % 300)))                 # discovered at 0.01
+    with patch.object(eng.clock, "now", return_value=t):
+        results = eng.tick(market, BookTop("ytok", 0.18, 0.19, 100, 100, 0.001),
+                           BookTop("ntok", 0.77, 0.779, 100, 100, 0.001))
+    assert [r.fill.price for r in results] == [0.19, 0.779]
+    assert not eng.gate.halted
+
+
+def test_pair_not_started_when_a_leg_is_off_the_tick_grid(tmp_path):
+    eng = mk_engine(tmp_path)
+    t = aligned_now()
+    market = mk_market(int(t - (t % 300)))
+    with patch.object(eng.clock, "now", return_value=t):
+        assert eng.tick(market, BookTop("ytok", 0.18, 0.19, 100, 100),
+                        BookTop("ntok", 0.77, 0.779, 100, 100)) == []
+    assert eng.store.stats()["orders"] == 0
+    assert not eng.gate.halted

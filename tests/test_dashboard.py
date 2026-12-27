@@ -9,6 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import dashboard
 from config import Settings
 from dashboard import collapse, connect, list_runs, snapshot
 from store import Store
@@ -40,6 +41,7 @@ def test_snapshot_groups_pairs_and_matches_store(tmp_path):
     assert d["locked"] == pytest.approx(0.23)
     assert d["fees"] == pytest.approx(0.05)
     assert d["budget"] == pytest.approx(5.0)
+    assert [t["winner"] for t in d["trades"]] == [None, None, "YES"]
     store.close()
 
 
@@ -86,3 +88,36 @@ def test_earlier_runs_are_listed_after_the_current_one(tmp_path):
     runs = list_runs(str(tmp_path / "now.sqlite3"))
     assert [(r["name"], r["current"]) for r in runs] == [("now.sqlite3", True), ("old.sqlite3", False)]
     assert runs[1]["total"] == pytest.approx(2.99)
+
+
+def test_btc_history_marks_the_window_open_and_caches(monkeypatch):
+    calls = []
+
+    def fake(url):
+        calls.append(url)
+        return [[(1200 + 60 * i) * 1000, str(100 + i), "0", "0", str(101 + i)] for i in range(7)]
+    monkeypatch.setattr(dashboard, "_get_json", fake)
+    monkeypatch.setattr(dashboard, "btc_cache", {})
+    d = dashboard.btc_history("1h", 1570.0)          # window 1500-1800, last candle open
+    assert d["open"] == 105.0
+    assert d["price"] == 107.0
+    assert d["points"][0] == [1200, 100.0]
+    assert d["points"][-1] == [1570.0, 107.0]        # never drawn in the future
+    dashboard.btc_history("1h", 1571.0)
+    assert len(calls) == 1
+
+
+def test_btc_window_is_cached_for_good_only_once_finished(monkeypatch):
+    calls = []
+
+    def fake(url):
+        calls.append(url)
+        return [[(1500 + i) * 1000, str(100 + i), "0", "0", str(101 + i)] for i in range(3)]
+    monkeypatch.setattr(dashboard, "_get_json", fake)
+    monkeypatch.setattr(dashboard, "btc_cache", {})
+    d = dashboard.btc_window(1500, 1503.0)
+    assert (d["open"], d["price"]) == (100.0, 103.0)
+    assert d["points"][0] == [1500, 100.0] and d["points"][-1] == [1503.0, 103.0]
+    dashboard.btc_window(1500, 1900.0)               # was still running: ask again
+    dashboard.btc_window(1500, 9999.0)               # finished: never again
+    assert len(calls) == 2
